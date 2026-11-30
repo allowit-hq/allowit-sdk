@@ -2,6 +2,7 @@
 // and the owner's approval. Each rail tests its own hooks against its network in its repository.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {installAndFund as install, ownerArchiveKey, OwnerFlowError, updateParams as update} from '../src/owner-workflow.js';
 
@@ -753,6 +754,44 @@ test('a deployment signs the approval only of the reviewed policy for the new wa
   }
 });
 
+// TASK-1317: a refusal of an owner step names what that step did not sign or send. It claims nothing about the earlier
+// steps of the run: here the setup of the same run was signed, sent and registered, and it funded the wallet.
+test('a refused approval after a setup that funded the wallet names only the approval', async () => {
+  const claim = /nothing was (signed|sent|saved)/i;
+  for (const [name, {owners, sign, message, policy = reviewed()}, expected] of [
+    ['another account signs', {sign: ownerSigns([], 'STRANGER')}, /^Your wallet signed with another account than the owner\. The approval was not sent; sign with the owner account\.$/],
+    ['the owner cannot be read', {owners: new Map(), sign: ownerSigns([])}, /^The owner of the wallet account could not be read from the network\. Resume to read it again\.$/],
+    ['another policy', {sign: ownerSigns([]), message: approvalMessage({wallet: 'WALLET-1', source: 'other'})}, /^The approval differs from the policy that you reviewed or from its wallet account\. The approval was not signed\.$/],
+    ['nothing reviewed', {sign: ownerSigns([]), policy: null}, /^The policy that you reviewed is missing\. The approval was not signed\.$/],
+  ]) {
+    const {chain, world} = keypairRail({owners}), journal = journalOf(), signed = [];
+    const {ask, calls, state} = keypairService({message});
+    const send = chain.keypairSetup.send;
+    chain.keypairSetup.send = async (...args) => { const ledger = await send(...args); if (owners) world.owners.clear(); return ledger; };
+    const signing = async s => s.action === 'set_up_wallet' ? (signed.push(s.action), `signed:${s.payload}`) : sign(s);
+    const error = await installAndFund({ask, sign: signing, journal, key: 'flow', policyId, agent, amount, reviewed: policy, walletKind: 'native', onStep() {}}, chain).then(() => null, e => e);
+    assert.ok(error instanceof OwnerFlowError, name);
+    // The setup of this run was signed and sent, the service registered the wallet, and the setup funded it.
+    assert.deepEqual([signed, world.sent.length, world.created, state.wallet], [['set_up_wallet'], 1, ['WALLET-1'], 'WALLET-1'], name);
+    assert.deepEqual(JSON.parse(journal.get('flow:funded')), {policyId, agent, amount}, name);
+    // The approval was not sent, and the message says that and no more.
+    assert.ok(!calls.some(([path]) => path === 'micro/allocation/confirm'), name);
+    assert.match(error.message, expected, name);
+    assert.doesNotMatch(error.message, claim, name);
+  }
+  // A network that signs no approval says so of the approval alone.
+  const {chain, world} = keypairRail(), journal = journalOf();
+  delete chain.approval;
+  const error = await installAndFund({ask: keypairService().ask, sign: ownerSigns([]), journal, key: 'flow', policyId, agent, amount, reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain).then(() => null, e => e);
+  assert.deepEqual(world.created, ['WALLET-1']);
+  assert.equal(error.message, 'This network signs no policy approval. The approval was not signed.');
+});
+
+test('no text of the owner workflow claims that nothing was signed, sent or saved', async () => {
+  const text = await readFile(new URL('../src/owner-workflow.js', import.meta.url), 'utf8');
+  assert.deepEqual(text.split('\n').filter(line => /nothing was (signed|sent|saved)/i.test(line)), []);
+});
+
 /** A service that prepares a keypair wallet's change as an approval message. */
 function approvals(message, answers) {
   const submitted = [], state = {prepares: 0};
@@ -983,7 +1022,7 @@ test('a keypair change signed by another account is refused before it is saved, 
   const journal = journalOf();
   const {ask, submitted} = approvals(approvalMessage(), [done]);
   const input = {journal, key: 'w', policyId, params: change, installed: installed('WALLET-1'), onStep() {}, ask};
-  await assert.rejects(updateParams({...input, sign: ownerSigns([], 'STRANGER')}, chain), /another account than the owner. Nothing was saved/);
+  await assert.rejects(updateParams({...input, sign: ownerSigns([], 'STRANGER')}, chain), /another account than the owner\. The approval was not saved; sign with the owner account\.$/);
   assert.deepEqual([journal.map.size, submitted.length], [0, 0]);
   // An owner that the network cannot name signs nothing.
   const {chain: unnamed} = keypairRail();
@@ -1054,7 +1093,7 @@ test('a Custom creation that names other code than the owner build is never sign
   const svc = customService({held: true, named: hash(8)});
   await assert.rejects(
     installAndFund({ask: svc.ask, sign: signer(signed), journal: journalOf(), key, policyId, agent, amount, walletKind: 'custom', onStep() {}, build: async () => hash(9)}),
-    error => error instanceof OwnerFlowError && error.code === 'custom_code_hash_mismatch' && /Nothing was signed/.test(error.message));
+    error => error instanceof OwnerFlowError && error.code === 'custom_code_hash_mismatch' && /The wallet creation was not signed\.$/.test(error.message));
   assert.deepEqual(signed, []);
   // Without a build hook the workflow cannot check the code: it signs nothing.
   const missing = customService({held: true});
@@ -1106,7 +1145,7 @@ test('a Custom wallet that is already installed is funded only with the build ho
   };
   await assert.rejects(
     installAndFund({ask, sign: signer(signed), journal: journalOf(), key, policyId, agent, amount, walletKind: 'custom', onStep() {}}),
-    error => error instanceof OwnerFlowError && error.code === 'custom_build_missing' && /Nothing was signed/.test(error.message));
+    error => error instanceof OwnerFlowError && error.code === 'custom_build_missing' && /No new step was signed\.$/.test(error.message));
   assert.deepEqual([signed, calls], [[], []]);
   // With the hook, the installed wallet is funded and no build runs: the creation is already done.
   const builds = [];
