@@ -79,6 +79,14 @@ that it can never apply.
 `installAndFund` takes the wallet kind that the owner reviewed (`walletKind`). That kind, never the service's reply,
 decides whether the owner sets up a wallet account and whether a creation needs the owner's build, and a deployment
 reply that names another kind is refused before anything is signed.
+Each workflow takes the signed-in owner account (`owner`) and builds Core's `OwnerIntent` for every step that signs a
+transaction: the action, the owner, the wallet kind, the reviewed policy (for a change of values, every value after the
+change), the agent's key, the amount, the wallet, the installation's identifier and, for a Custom wallet, the code hash
+of the owner's build. Every value is an input of the workflow; none comes from the step. The host's `sign(step,
+intent)` passes the intent to the rail's `owner-sign` element as `data.intent`, and the rail refuses a step that
+differs before the wallet opens. A message approval has no intent: the workflow checks its fields itself. A deployment
+signs the creation and a renewal of the wallet's lifetime only, and without the owner or the reviewed policy no
+transaction step is signed.
 
 A host never prints a unit of its own. An asset without a known unit is an error in Rust and `null` in npm.
 `npm/src/wallet-kinds.js` is generated from Core by the test `npm_wallet_kinds_equal_the_core_description`;
