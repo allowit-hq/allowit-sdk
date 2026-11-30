@@ -9,6 +9,8 @@ import KINDS from './wallet-kinds.js';
 
 /** Typed codes of a refused `native/owner/submit`. The reply body is `{error, code, details}`. */
 export const OWNER_TRANSACTION_EXPIRED = 'owner_transaction_expired';
+/** A signed step passed its time limit and the network could not tell whether it applied: resume checks it again. */
+export const OWNER_TRANSACTION_UNCONFIRMED = 'owner_transaction_unconfirmed';
 export const OWNER_TRANSACTION_PENDING = 'owner_transaction_pending';
 export const OWNER_TRANSACTION_SETTLED = 'owner_transaction_settled';
 /** The transaction is in a ledger and failed. `details.ledger` names that ledger. */
@@ -28,6 +30,14 @@ export const UPDATE_PARAMS = 'update_params';
 export const ASSET_MISMATCH = 'asset_mismatch';
 /** The service's refusal of a deployment whose keypair wallet needs its setup first. */
 export const WALLET_SETUP_REQUIRED = 'wallet_setup_required';
+/**
+ * A rail's refusal of a keypair wallet's setup before any signature: the network holds no account for the owner's
+ * address, or the owner's account cannot pay for the setup. The rail's message says what the owner does next.
+ */
+export const OWNER_ACCOUNT_UNFUNDED = 'owner_account_unfunded';
+export const OWNER_BALANCE_LOW = 'owner_balance_low';
+/** The owner's wallet returned no signature of the owner account for the step. */
+export const WALLET_SIGNING_FAILED = 'wallet_signing_failed';
 /** The service holds no build of a Custom wallet's code, or the host gave the workflow no way to wait for one. */
 export const CUSTOM_BUILD_MISSING = 'custom_build_missing';
 /** A Custom wallet's creation names other code than the owner's build. */
@@ -68,7 +78,7 @@ export function ownerArchiveKey(key, hash) {
 }
 
 const unverified = () => new OwnerFlowError('The network record of the signed step could not be checked. It stays saved; resume to check it again.', null, true);
-const unchecked = () => new OwnerFlowError('The expired signed step could not be checked on the network. It stays saved; resume to check it again.', OWNER_TRANSACTION_EXPIRED, true);
+const unchecked = () => new OwnerFlowError('The expired signed step could not be checked on the network. It stays saved; resume to check it again.', OWNER_TRANSACTION_UNCONFIRMED, true);
 
 /**
  * The ledger in which the network holds this transaction as successful. The service's word alone never clears a signed
@@ -129,6 +139,19 @@ function sameInputs(value, identity) {
  * carries the asset to the rail and never reads it.
  */
 const carried = asset => asset === undefined || asset === null ? null : {symbol: asset.symbol, issuer: asset.issuer};
+
+/**
+ * The typed code of a rail's refusal: its `code`, when it has the form of a code of the error catalogue; otherwise
+ * null. A rail's error object can hold a getter, so a read that throws names nothing.
+ */
+function typedCode(cause) {
+  try {
+    const code = cause?.code;
+    return typeof code === 'string' && /^[a-z][a-z0-9_]{2,63}$/.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Asks the rail whether a keypair wallet's bytes move `asset`, the carried asset of the reviewed policy: signed setup
@@ -248,7 +271,8 @@ async function setUpKeypairWallet(setup, chain, {network, owner, agent, server, 
   if (typeof setup.checkAsset !== 'function')
     throw new OwnerFlowError('This network cannot check the asset of a wallet setup.', ASSET_MISMATCH, false);
   onStep('Preparing the wallet…');
-  const failed = cause => new OwnerFlowError(cause instanceof Error && cause.message ? cause.message : 'The wallet account could not be set up.', null, false, cause);
+  // A rail's typed refusal of the setup, such as an owner account without funds, keeps its code and its own text.
+  const failed = cause => new OwnerFlowError(cause instanceof Error && cause.message ? cause.message : 'The wallet account could not be set up.', typedCode(cause), false, cause);
   const prepared = await setup.prepare({network, owner, agent, server, amount, asset}).catch(cause => {throw failed(cause);});
   const step = stepOf(prepared?.step);
   if (!object(prepared) || !step || typeof prepared.wallet !== 'string' || typeof prepared.complete !== 'function') throw failed();
@@ -443,7 +467,8 @@ async function ownerApproval(chain, {network, sign, onStep}, message, wallet, {t
   const step = chain.approval.step(message);
   const signature = signatureBytes(await sign(step));
   if (!chain.approval.signedBy(signer, step.hash, signature))
-    throw new OwnerFlowError('Your wallet signed with another account than the owner. Sign with the owner account.', null, false);
+    // The check shows that the owner's signature is absent. It does not show who signed, so the text names no other signer.
+    throw new OwnerFlowError('The signature that your wallet returned is not the owner account\'s signature of this approval. Select the owner account in your wallet and sign again.', WALLET_SIGNING_FAILED, false);
   return {signer, signature};
 }
 const noApproval = () => new OwnerFlowError('This network signs no policy approval.', null, false);
