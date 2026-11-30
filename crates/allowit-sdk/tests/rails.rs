@@ -885,6 +885,63 @@ fn the_native_wallet_asset_is_refused_where_the_setup_refuses_before_the_sign_in
     });
 }
 
+/// A setup that funds the wallet names the asset that the owner confirmed: an amount without
+/// its asset is no quantity that an owner confirmed (Core's rule of `owner::Setup::asset`).
+/// Every rail that sets up wallets refuses it with the caller's other values, before the owner
+/// signs in and before the store opens. The owner, the agent and the server are three keys, so
+/// the missing asset is the only fault; the clock of this context panics at a sign-in.
+#[test]
+fn a_funded_setup_without_a_confirmed_asset_is_refused_before_the_sign_in_on_every_rail() {
+    testkit::each(Feature::OwnerSetup, |rail, _| {
+        let network = rail.test_support().network;
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().canonicalize().unwrap();
+        let key = |name: &str| {
+            let path = directory.join("keys").join(name);
+            let public = wallet::generate_wallet(network, &path).unwrap();
+            (path, public.address)
+        };
+        let (owner_key, _) = key("owner.key");
+        let (_, agent) = key("agent.key");
+        let (_, server) = key("server.key");
+        let signer = wallet::local_signer(network, &owner_key).unwrap();
+        let root = directory.join("unopened");
+        let authority = ServerAuthority::new(network, "http://localhost:8080", &server).unwrap();
+        let cx = owner::Context {
+            network,
+            backend: authority.origin(),
+            authority: &authority,
+            origin: "http://localhost:5173",
+            rpc_url: "http://localhost:8000",
+            root: &root,
+            signer: &signer,
+            clock: &|| panic!("A setup without its confirmed asset must not start a sign-in"),
+        };
+        let refused = owner::setup(
+            &cx,
+            owner::Setup {
+                agent: &agent,
+                server: &server,
+                request_id: "setup-asset-001",
+                fee_per_operation: "100",
+                amount: Some("20"),
+                asset: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (
+                2,
+                "A setup that funds the wallet names the asset of its amount"
+            ),
+            "{}",
+            rail.id()
+        );
+        assert!(!root.exists(), "{}", rail.id());
+    });
+}
+
 #[test]
 fn an_invalid_document_stops_a_params_update_before_the_store_opens() {
     testkit::each(Feature::UpdateParams, |rail, _| {
