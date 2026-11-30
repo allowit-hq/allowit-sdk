@@ -445,7 +445,7 @@ mod tests {
             for local in [
                 Error::config("The owner account is invalid"),
                 Error::uncertain(
-                    "Stellar transport is uncertain; recover the original request ID with status",
+                    "The transport is uncertain; recover the original request ID with status",
                 ),
                 Error::usage("The amount is invalid"),
             ] {
