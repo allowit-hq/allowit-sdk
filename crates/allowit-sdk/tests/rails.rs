@@ -13,6 +13,36 @@ use allowit_sdk::{
     wallet,
 };
 
+/// A rail's question is one printable line, or none, and a network that no rail serves has none.
+#[test]
+fn every_rail_states_an_owner_question_as_one_line_or_keeps_the_hosts() {
+    use owner::Question;
+    for rail in plugins::rails() {
+        for network in rail.networks() {
+            for step in [
+                Question::Setup { amount: None },
+                Question::Setup { amount: Some("10") },
+                Question::NativeDeploy { amount: Some("10") },
+                Question::Fund { amount: "2.5" },
+            ] {
+                if let Some(question) = owner::question(network.id, step) {
+                    assert!(
+                        !question.is_empty()
+                            && question.len() <= 500
+                            && !question.chars().any(char::is_control),
+                        "{}: {question:?}",
+                        network.id
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(
+        owner::question("unknown:none", Question::Fund { amount: "1" }),
+        None
+    );
+}
+
 #[test]
 fn every_rail_has_a_unique_id_and_canonical_networks() {
     let mut ids = Vec::new();
@@ -664,6 +694,18 @@ fn an_imported_profile_prints_its_params_in_human_units() {
         let read = rail.draft_params(network, &document).unwrap();
         let lines = kinds::param_lines(network, &document).unwrap();
         assert_eq!(lines.len(), description.params.len());
+        // A host reads each value as the profile decodes it, wherever the rail keeps it.
+        let values = kinds::param_values(network, &document).unwrap();
+        assert_eq!(values.len(), description.params.len());
+        for (key, value) in &values {
+            assert_eq!(
+                serde_json::to_value(&description.params[key]).unwrap(),
+                *value,
+                "{}: {key}",
+                rail.id()
+            );
+        }
+        assert!(kinds::param_values(network, &serde_json::json!({})).is_err());
         let registry = allowit_sdk::policy_metadata::canonical_function_registry().unwrap();
         for line in &lines {
             assert!(description.params.contains_key(&line.key), "{line:?}");
