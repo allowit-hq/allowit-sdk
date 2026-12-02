@@ -1031,7 +1031,9 @@ test('a keypair change signed by another account is refused before it is saved, 
   const journal = journalOf();
   const {ask, submitted} = approvals(approvalMessage(), [done]);
   const input = {journal, key: 'w', policyId, params: change, installed: installed('WALLET-1'), onStep() {}, ask};
-  await assert.rejects(updateParams({...input, sign: ownerSigns([], 'STRANGER')}, chain), /another account than the owner\. Sign with the owner account\.$/);
+  // The refusal makes no claim of what was saved; the wording of its diagnosis is TASK-1252's.
+  await assert.rejects(updateParams({...input, sign: ownerSigns([], 'STRANGER')}, chain),
+    error => error instanceof OwnerFlowError && error.retry === false && /owner account/.test(error.message) && !CLAIM.test(error.message));
   assert.deepEqual([journal.map.size, submitted.length], [0, 0]);
   // An owner that the network cannot name signs nothing.
   const {chain: unnamed} = keypairRail();
