@@ -82,7 +82,7 @@ reply that names another kind is refused before anything is signed.
 Each workflow takes the signed-in owner account (`owner`) and builds Core's `OwnerIntent` for every step that signs a
 transaction: the action, the owner, the wallet kind, the reviewed policy (for a change of values, every value after the
 change), the agent's key, the amount, the wallet, the installation's identifier and, for a Custom wallet, the code hash
-of the owner's build. Every value is an input of the workflow; none comes from the step. The host's `sign(step,
+of the owner's build. Every value is an input of the workflow or, for the wallet of a renewal and of a funding, the wallet that the deployment reply names; none comes from the step. The rail binds a named wallet to the owner's account: a contract wallet by its installation, a wallet account by its own setup transaction. A host that takes an input from a service's reply gives that service the same word in the comparison. The host's `sign(step,
 intent)` passes the intent to the rail's `owner-sign` element as `data.intent`, and the rail refuses a step that
 differs before the wallet opens. A message approval has no intent: the workflow checks its fields itself. A deployment
 signs the creation and a renewal of the wallet's lifetime only, and without the owner or the reviewed policy no
