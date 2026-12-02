@@ -769,7 +769,6 @@ test('a refused approval after a setup that funded the wallet claims nothing abo
     ['a signature that is not the owner\'s', {sign: ownerSigns([], 'STRANGER')}, /owner account/],
     ['the owner cannot be read', {owners: new Map(), sign: ownerSigns([])}, /^The owner of the wallet account could not be read from the network\. Resume to read it again\.$/],
     ['another policy', {sign: ownerSigns([]), message: approvalMessage({wallet: 'WALLET-1', source: 'other'})}, /^The approval differs from the policy that you reviewed or from its wallet account\.$/],
-    ['nothing reviewed', {sign: ownerSigns([]), policy: null}, /^The policy that you reviewed is missing\.$/],
   ]) {
     const {chain, world} = keypairRail({owners}), journal = journalOf(), signed = [];
     const {ask, calls, state} = keypairService({message});
@@ -785,6 +784,17 @@ test('a refused approval after a setup that funded the wallet claims nothing abo
     assert.ok(!calls.some(([path]) => path === 'micro/allocation/confirm'), name);
     assert.match(error.message, expected, name);
     assert.doesNotMatch(error.message, claim, name);
+  }
+  // Without the reviewed policy no step can be compared with the owner's request: the setup is not signed either, and
+  // the message gives the reason and no claim.
+  {
+    const {chain, world} = keypairRail(), signed = [];
+    const {ask, state} = keypairService();
+    const error = await installAndFund({ask, sign: async s => (signed.push(s.action), `signed:${s.payload}`), journal: journalOf(), key: 'flow', policyId, agent, amount,
+      reviewed: null, walletKind: 'native', onStep() {}}, chain).then(() => null, e => e);
+    assert.equal(error.message, 'The policy that you reviewed is missing, so this step cannot be compared with it.');
+    assert.deepEqual([signed, world.sent.length, world.created, state.wallet], [[], 0, [], null]);
+    assert.doesNotMatch(error.message, claim);
   }
   // A network that signs no approval says that and no more.
   const {chain, world} = keypairRail(), journal = journalOf();

@@ -457,9 +457,9 @@ const noApproval = () => new OwnerFlowError('This network signs no policy approv
  */
 function intentOf({owner, walletKind, reviewed, installation}, asset, action, more) {
   if (typeof owner !== 'string' || !owner)
-    throw new OwnerFlowError('The signed-in owner account is missing, so this step cannot be compared with your request. Nothing was signed.', null, false);
+    throw new OwnerFlowError('The signed-in owner account is missing, so this step cannot be compared with your request.', null, false);
   if (!object(reviewed) || typeof reviewed.source !== 'string' || !object(reviewed.params))
-    throw new OwnerFlowError('The policy that you reviewed is missing, so this step cannot be compared with it. Nothing was signed.', null, false);
+    throw new OwnerFlowError('The policy that you reviewed is missing, so this step cannot be compared with it.', null, false);
   return {action, owner, walletKind, reviewed: {source: reviewed.source, params: reviewed.params, ...(asset === null ? {} : {asset})},
     ...(typeof installation === 'string' && installation ? {installation} : {}), ...more};
 }
@@ -515,7 +515,7 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     // The signed-in owner sets the wallet account up: a service that names another owner gets no signature.
     const setupIntent = intent('create_wallet', {amount});
     if (roles.owner !== owner)
-      throw new OwnerFlowError('The service named another owner than the signed-in account for the wallet account. Nothing was signed.', null, false);
+      throw new OwnerFlowError('The service named another owner than the signed-in account for the wallet account.', null, false);
     // The signed setup stays in the journal until the server has registered the wallet, so a run that stops in
     // between finds the same account again.
     const setup = await setUpKeypairWallet(chain.keypairSetup, chain,
@@ -623,7 +623,7 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     const code = walletKind === 'custom' ? {codeHash: await ownerBuild()} : {};
     if (step.action === 'create_wallet') await signAndSubmit(step, intent('create_wallet', {amount, ...code}));
     else if (step.action === 'extend' && typeof reply.wallet === 'string' && reply.wallet) await signAndSubmit(step, intent('extend', {wallet: reply.wallet, ...code}));
-    else throw new OwnerFlowError('The service prepared a step that a deployment does not sign. Nothing was signed.', null, false);
+    else throw new OwnerFlowError('The service prepared a step that a deployment does not sign.', null, false);
   }
   if (!wallet) throw new OwnerFlowError('The wallet installation could not be confirmed.', null, true);
   // A confirmed funding is never prepared or signed again, including after a reload or a failed export.
@@ -750,7 +750,7 @@ async function runUpdate(chain, {network, ask, sign, journal, key, policyId, own
   // The owner signs the installed policy that the owner reviewed with this change: the same wallet, source and agent,
   // each changed param at its requested value and every other value as it is installed.
   if (!installed || !object(installed.params) || typeof installed.wallet !== 'string')
-    throw new OwnerFlowError('The installed policy that you reviewed is missing. Nothing was signed.', null, false);
+    throw new OwnerFlowError('The installed policy that you reviewed is missing.', null, false);
   await signAndSubmit(step, intentOf({owner, walletKind, reviewed: {source: installed.source, params: {...installed.params, ...params}}, installation}, asset,
     UPDATE_PARAMS, {wallet: installed.wallet, ...(typeof agent === 'string' && agent ? {agent} : {})}));
   return {receipts, done: true};
