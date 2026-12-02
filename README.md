@@ -87,7 +87,8 @@ intent)` passes the intent to the rail's `owner-sign` element as `data.intent`, 
 differs before the wallet opens. A message approval has no intent: the workflow checks its fields itself. A deployment
 states one request, the creation of the reviewed wallet, with each step that the service prepares; a rail that
 makes the comparison refuses any other step. Without the owner or the reviewed policy no transaction step reaches the
-host's `sign`. The comparison itself is the rail's: a rail whose element makes none signs the step as before.
+host's `sign`. The comparison itself is the rail's: a rail whose element makes none signs the step as before. A rail that makes it
+states `ownerSignComparesIntent` in its registry entry, and a host offers the owner steps of a rail only with it.
 
 A host never prints a unit of its own. An asset without a known unit is an error in Rust and `null` in npm.
 `npm/src/wallet-kinds.js` is generated from Core by the test `npm_wallet_kinds_equal_the_core_description`;

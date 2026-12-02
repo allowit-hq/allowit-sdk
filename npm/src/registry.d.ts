@@ -278,6 +278,12 @@ export interface RailPlugin {
    * journal and their recovery rules. `network` is the canonical network id that the SDK resolved.
    */
   readonly ownerChain: OwnerChain;
+  /**
+   * True when this rail's `owner-sign` element compares every transaction step with the owner's intent (`data.intent`)
+   * before the wallet opens, and signs no transaction step without it. A host offers the owner steps of a rail only
+   * when the rail states this.
+   */
+  readonly ownerSignComparesIntent?: true;
   readonly test: {
     network: string;
     skips: Readonly<Partial<Record<Feature, string>>>;
