@@ -168,7 +168,8 @@ test('an expiry reply without the network\'s proof keeps the saved step and sign
     const {ask, state} = service({submit: refuse});
     state.installed = true;
     await assert.rejects(installAndFund({ask, sign: signer(signed), journal, key, policyId, agent, amount, onStep() {}}, chain),
-      error => error instanceof OwnerFlowError && error.code === 'owner_transaction_expired' && error.retry === true);
+      // TASK-1250: the step is not known to have expired unused. The code says that the network could not confirm it.
+      error => error instanceof OwnerFlowError && error.code === 'owner_transaction_unconfirmed' && error.retry === true);
     assert.deepEqual(signed, []);
     assert.deepEqual(JSON.parse(journal.get(key)), saved);
     assert.equal(journal.get(ownerArchiveKey(key, hash(9))), null);
@@ -742,11 +743,11 @@ test('a deployment signs the approval only of the reviewed policy for the new wa
   // An owner that the network cannot name, or a signature of another account, sends nothing.
   for (const [owners, sign, expected, retry] of [
     [new Map(), ownerSigns([]), /could not be read/, true],
-    [undefined, ownerSigns([], 'STRANGER'), /another account than the owner/, false],
+    [undefined, ownerSigns([], 'STRANGER'), /is not the owner account's signature of this approval/, false],
     [undefined, async () => '', /did not return a message signature/, false],
     [undefined, async () => 'not base64!', /did not return a message signature/, false],
-    // A signature of another length reaches the rail's check, which refuses it.
-    [undefined, async () => Buffer.from([1, 2, 3]).toString('base64'), /another account than the owner/, false],
+    // A signature of another length reaches the rail's check, which refuses it. Three bytes name no other signer.
+    [undefined, async () => Buffer.from([1, 2, 3]).toString('base64'), /is not the owner account's signature of this approval/, false],
   ]) {
     const {chain: other, world} = keypairRail({owners});
     const {ask, calls} = keypairService();
@@ -802,6 +803,45 @@ test('a refused approval after a setup that funded the wallet claims nothing abo
   const error = await installAndFund({ask: keypairService().ask, sign: ownerSigns([]), journal, key: 'flow', policyId, agent, amount, reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain).then(() => null, e => e);
   assert.deepEqual(world.created, ['WALLET-1']);
   assert.equal(error.message, 'This network signs no policy approval.');
+});
+
+// TASK-1251: a rail refuses a wallet setup that the owner's account cannot pay for, before any signature. Its typed code
+// reaches the host in `OwnerFlowError.code`, with the rail's own text, which says what the owner does next.
+test('a setup that the rail refuses with a typed code keeps the code and the rail\'s text', async () => {
+  const run = async cause => {
+    const {chain} = keypairRail(), journal = journalOf(), signed = [];
+    chain.keypairSetup.prepare = async () => { throw cause; };
+    const error = await installAndFund({ask: keypairService().ask, sign: ownerSigns(signed), journal, key: 'flow', policyId, agent, amount, reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain).then(() => null, e => e);
+    assert.ok(error instanceof OwnerFlowError);
+    assert.deepEqual([error.retry, signed, journal.map.size], [false, [], 0]);
+    return error;
+  };
+  for (const [code, text] of [
+    ['owner_account_unfunded', 'The network holds no account for the owner address. Fund that address to create the account, then set up the wallet again.'],
+    ['owner_balance_low', 'The owner account can spend 1 unit above its own reserve, and this setup needs 8 units. Add funds to the owner account or lower the funding, then set up the wallet again.'],
+  ]) {
+    const error = await run(Object.assign(new Error(text), {code}));
+    assert.deepEqual([error.code, error.message], [code, text]);
+  }
+  // A `code` that has not the form of a code names nothing, and neither does a getter that throws.
+  const throwing = new Error('unread');
+  Object.defineProperty(throwing, 'code', {get() { throw new Error('no'); }});
+  for (const cause of [Object.assign(new Error('x'), {code: -4}), Object.assign(new Error('x'), {code: 'Not A Code'}), new Error('x'), throwing])
+    assert.equal((await run(cause)).code, null);
+});
+
+// TASK-1252: the workflow names another signer only when it is proven. A signature that does not verify for the owner
+// shows that the owner's signature is absent, never who signed.
+test('an approval signature that does not verify names no other signer', async () => {
+  for (const sign of [ownerSigns([], 'STRANGER'), async () => Buffer.from([1, 2, 3]).toString('base64')]) {
+    const {chain} = keypairRail(), journal = journalOf();
+    const error = await installAndFund({ask: keypairService().ask, sign: async s => s.action === 'set_up_wallet' ? `signed:${s.payload}` : sign(s), journal, key: 'flow', policyId, agent, amount, reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain).then(() => null, e => e);
+    assert.ok(error instanceof OwnerFlowError);
+    assert.equal(error.code, 'wallet_signing_failed');
+    assert.doesNotMatch(error.message, /another account/);
+    assert.equal(error.message, 'The signature that your wallet returned is not the owner account\'s signature of this approval. Select the owner account in your wallet and sign again.');
+    assert.doesNotMatch(error.message, CLAIM);
+  }
 });
 
 test('no code line of the owner workflow holds a past claim of nothing signed, sent or saved', async () => {
@@ -1047,7 +1087,7 @@ test('a keypair change signed by another account is refused before it is saved, 
   const input = {journal, key: 'w', policyId, params: change, installed: installed('WALLET-1'), onStep() {}, ask};
   // The refusal makes no claim of what was saved; the wording of its diagnosis is TASK-1252's.
   await assert.rejects(updateParams({...input, sign: ownerSigns([], 'STRANGER')}, chain),
-    error => error instanceof OwnerFlowError && error.retry === false && /owner account/.test(error.message) && !CLAIM.test(error.message));
+    error => error instanceof OwnerFlowError && error.retry === false && error.code === 'wallet_signing_failed' && /owner account/.test(error.message) && !CLAIM.test(error.message));
   assert.deepEqual([journal.map.size, submitted.length], [0, 0]);
   // An owner that the network cannot name signs nothing.
   const {chain: unnamed} = keypairRail();

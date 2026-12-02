@@ -102,6 +102,23 @@ and still links the code's help page. `allowit_sdk::errors` is that catalogue fo
 without an entry, and `npm/tests/error-catalogue.test.mjs` for a code constant of the owner workflow or a declared
 code type without one.
 
+`execution::execute`, `status` and `recover` read a server reply that the rail returns as an error
+(`execution::reply`). The rail reports the reply as its sender gave it, and it marks the outcome uncertain when its
+own submit and status steps could not establish it. The SDK decides what the caller is told. A reply that the rail
+left uncertain is an unresolved operation: after the sender's text, the message says to keep the request ID and to
+read its status. Every other reply is the sender's refusal as the sender worded it, and the SDK adds nothing: a
+refused preparation is not reported as an unresolved operation. The SDK changes no exit class, because it holds no
+evidence of its own that an operation was or was not sent. A seller call that fails while it carries the payment
+proof is `seller_failed_after_payment` (`paid_service::SELLER_FAILED_AFTER_PAYMENT`): the proof was on the attempt,
+and its message says to read the request before paying again.
+
+In the owner workflow, a rail's typed refusal of a wallet setup keeps its code in `OwnerFlowError.code`: an owner
+address without an account is `owner_account_unfunded`, and an owner account that cannot pay for the setup is
+`owner_balance_low`, both before any signature and with the rail's own text. A signed step that the service calls
+expired and that the network did not confirm is `owner_transaction_unconfirmed`. An approval signature that does not verify for the owner is
+`wallet_signing_failed`; the workflow names no other signer, because the check shows only that the owner's signature
+is absent. `<allowit-rail>` reports a missing element as `rail_element_unavailable`.
+
 ## Write a portable policy
 
 Policies are synchronous Rust against the `allowit` package:

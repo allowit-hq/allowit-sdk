@@ -230,7 +230,12 @@ export type OwnerFlowCode =
   | 'revision_changed'
   | 'asset_mismatch'
   | 'custom_build_missing'
-  | 'custom_code_hash_mismatch';
+  | 'custom_code_hash_mismatch'
+  | 'owner_transaction_unconfirmed'
+  | 'wallet_setup_required'
+  | 'owner_account_unfunded'
+  | 'owner_balance_low'
+  | 'wallet_signing_failed';
 /** The error that `installAndFund` and `updateParams` reject with. */
 export interface OwnerFlowFailure extends Error {
   code: OwnerFlowCode | string | null;
@@ -371,6 +376,10 @@ export const REVISION_CHANGED: 'revision_changed';
 export const UPDATE_PARAMS: 'update_params';
 export const ASSET_MISMATCH: 'asset_mismatch';
 export const WALLET_SETUP_REQUIRED: 'wallet_setup_required';
+export const OWNER_TRANSACTION_UNCONFIRMED: 'owner_transaction_unconfirmed';
+export const OWNER_ACCOUNT_UNFUNDED: 'owner_account_unfunded';
+export const OWNER_BALANCE_LOW: 'owner_balance_low';
+export const WALLET_SIGNING_FAILED: 'wallet_signing_failed';
 export const SET_UP_WALLET: 'set_up_wallet';
 export const APPROVE_POLICY: 'approve_policy';
 export const CUSTOM_BUILD_MISSING: 'custom_build_missing';
