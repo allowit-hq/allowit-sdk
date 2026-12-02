@@ -167,14 +167,14 @@ importers:
   .:
     dependencies:
       '@allowit/core':
-        specifier: github:allowit-hq/allowit-core#ae19c430c8b1cdafb23c0ed077bb1ebdc53c9796
-        version: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/ae19c430c8b1cdafb23c0ed077bb1ebdc53c9796
+        specifier: github:allowit-hq/allowit-core#c289ac8fcf731f072c84f54e932bb63a7faf737b
+        version: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/c289ac8fcf731f072c84f54e932bb63a7faf737b
       '@allowit/solana':
         specifier: github:allowit-hq/allowit-contracts-solana#fa0e8dc90fb8e8414dcfe46afc048a61e796ddda&path:/npm/solana
         version: https://codeload.github.com/allowit-hq/allowit-contracts-solana/tar.gz/fa0e8dc90fb8e8414dcfe46afc048a61e796ddda#path:/npm/solana
       '@allowit/stellar':
-        specifier: github:allowit-hq/allowit-contracts-stellar#c6117ee451838a1171e85b250a2800b3dd50e696&path:/npm/stellar
-        version: https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/c6117ee451838a1171e85b250a2800b3dd50e696#path:/npm/stellar(debug@4.4.3)
+        specifier: github:allowit-hq/allowit-contracts-stellar#e4eedec5aea579e2a3c73638e82206fc5476f09f&path:/npm/stellar
+        version: https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/e4eedec5aea579e2a3c73638e82206fc5476f09f#path:/npm/stellar(debug@4.4.3)
     devDependencies:
       typescript:
         specifier: 5.9.3
@@ -186,16 +186,16 @@ packages:
     resolution: {gitHosted: true, integrity: sha512-IRkF24silztrv+AnYFwlTma8rM+tMKu26f2EAOb5jZPn1Iqg0WQUwxy/1MzbmBoeltcxrT9pfqyQA6Cx3X/G6A==, tarball: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/463c244aec5111c36d0cb09db6de312c6bd737f4}
     version: 0.15.5
 
-  '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/ae19c430c8b1cdafb23c0ed077bb1ebdc53c9796':
-    resolution: {gitHosted: true, integrity: sha512-yCdcjJ6XnkVvrhjaqnWbBP17SNuMkkXj6cMRSg6hFAtqXUO59S8SrQDW/P92I/kFvJZ7kDJ87pEn17c0UBS5Jw==, tarball: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/ae19c430c8b1cdafb23c0ed077bb1ebdc53c9796}
+  '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/c289ac8fcf731f072c84f54e932bb63a7faf737b':
+    resolution: {gitHosted: true, integrity: sha512-rPF4JwA780HaGsFcK8VRF+cstfs2ecq/ank5700Xe6V3XPz6dfI2bhyVD29xPO1fHqxu6GGV6yXFBTtiFMQ3og==, tarball: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/c289ac8fcf731f072c84f54e932bb63a7faf737b}
     version: 0.20.1
 
   '@allowit/solana@https://codeload.github.com/allowit-hq/allowit-contracts-solana/tar.gz/fa0e8dc90fb8e8414dcfe46afc048a61e796ddda#path:/npm/solana':
     resolution: {gitHosted: true, integrity: sha512-+L67roQTF8R1TMburVqcQBczCZAnUDzYb4So3WkdF8/chpNFur5bPpHa5UJZ8Y4I8Z2kS+Wvm66XW5DL8CH6Rg==, path: /npm/solana, tarball: https://codeload.github.com/allowit-hq/allowit-contracts-solana/tar.gz/fa0e8dc90fb8e8414dcfe46afc048a61e796ddda}
     version: 0.1.0
 
-  '@allowit/stellar@https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/c6117ee451838a1171e85b250a2800b3dd50e696#path:/npm/stellar':
-    resolution: {gitHosted: true, integrity: sha512-H/wV1UdHMNZyRBmY5qSbEeTFwK/oIX7I1J+c440i6qNLAQir+s461qZZtrlpXN7BhLyPK8I77tj2WaWVWiQt0A==, path: /npm/stellar, tarball: https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/c6117ee451838a1171e85b250a2800b3dd50e696}
+  '@allowit/stellar@https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/e4eedec5aea579e2a3c73638e82206fc5476f09f#path:/npm/stellar':
+    resolution: {gitHosted: true, integrity: sha512-yOqIKcjwTqy62fMrhp2zolj0VB0n8/TpdSnkx6HSVI9XenbEotmyqubc3jBR9BiLQHc8KOFIqm98hh7qzjEASA==, path: /npm/stellar, tarball: https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/e4eedec5aea579e2a3c73638e82206fc5476f09f}
     version: 0.4.0
 
   '@exodus/bytes@1.16.0':
@@ -404,7 +404,7 @@ snapshots:
 
   '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/463c244aec5111c36d0cb09db6de312c6bd737f4': {}
 
-  '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/ae19c430c8b1cdafb23c0ed077bb1ebdc53c9796': {}
+  '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/c289ac8fcf731f072c84f54e932bb63a7faf737b': {}
 
   '@allowit/solana@https://codeload.github.com/allowit-hq/allowit-contracts-solana/tar.gz/fa0e8dc90fb8e8414dcfe46afc048a61e796ddda#path:/npm/solana':
     dependencies:
@@ -412,9 +412,9 @@ snapshots:
       '@noble/curves': 1.9.7
       '@noble/hashes': 1.8.0
 
-  '@allowit/stellar@https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/c6117ee451838a1171e85b250a2800b3dd50e696#path:/npm/stellar(debug@4.4.3)':
+  '@allowit/stellar@https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/e4eedec5aea579e2a3c73638e82206fc5476f09f#path:/npm/stellar(debug@4.4.3)':
     dependencies:
-      '@allowit/core': https://codeload.github.com/allowit-hq/allowit-core/tar.gz/ae19c430c8b1cdafb23c0ed077bb1ebdc53c9796
+      '@allowit/core': https://codeload.github.com/allowit-hq/allowit-core/tar.gz/c289ac8fcf731f072c84f54e932bb63a7faf737b
       '@noble/curves': 1.9.7
       '@noble/hashes': 1.8.0
       '@stellar/freighter-api': 6.0.1

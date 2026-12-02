@@ -643,12 +643,11 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
       if (!object(reply.deployment) || reply.deployment.wasmHash !== codeHash)
         throw new OwnerFlowError('The wallet creation names other code than your build.', CUSTOM_CODE_HASH_MISMATCH, false);
     }
-    // A deployment signs the creation of the reviewed wallet, which funds it, and a renewal of its lifetime. The intent
-    // of each is the workflow's own: the rail refuses a step that is another one.
+    // A deployment asks the owner for one thing: the creation of the reviewed wallet, which funds it. The workflow
+    // states that request with each step that the service prepares here, whatever the step's label says. The rail
+    // compares the step with it and refuses a step that is another one.
     const code = walletKind === 'custom' ? {codeHash: await ownerBuild()} : {};
-    if (step.action === 'create_wallet') await signAndSubmit(step, intent('create_wallet', {amount, ...code}));
-    else if (step.action === 'extend' && typeof reply.wallet === 'string' && reply.wallet) await signAndSubmit(step, intent('extend', {wallet: reply.wallet, ...code}));
-    else throw new OwnerFlowError('The service prepared a step that a deployment does not sign.', null, false);
+    await signAndSubmit(step, intent('create_wallet', {amount, ...code}));
   }
   if (!wallet) throw new OwnerFlowError('The wallet installation could not be confirmed.', null, true);
   // A confirmed funding is never prepared or signed again, including after a reload or a failed export.

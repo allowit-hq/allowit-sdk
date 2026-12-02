@@ -1414,18 +1414,22 @@ test('every transaction step reaches the signer with what the owner asked for, f
   await installAndFund({ask: installedService.ask, sign: intents(funding), journal: journalOf(), key: 'flow:fund', policyId, agent, amount, reviewed: policy,
     installation: 'installation-1', onStep() {}});
   assert.deepEqual(funding, [['fund', {action: 'fund', ...base, wallet: 'CWALLET', amount}]]);
-  // A renewal of the wallet's lifetime during a deployment names the wallet, and no amount.
-  const renewal = [], renewing = service({submit: confirmed});
-  let extended = false;
-  const ask = async (path, body) => {
-    if (path === 'native/deploy/prepare' && !extended && !renewing.state.installed) return {policyId, walletKind: 'standard', wallet: 'CWALLET', step: step('extend', 3)};
-    if (path === 'native/owner/submit' && body.payload.includes('extend')) { extended = true; return confirmed(body); }
-    return renewing.ask(path, body);
-  };
-  await installAndFund({ask, sign: intents(renewal), journal: journalOf(), key: 'flow:extend', policyId, agent, amount, reviewed: policy, onStep() {}});
+  // A deployment states the owner's one request, the creation, with each step that the service prepares, whatever the
+  // step's label says: the workflow reads no action from the step, and the rail compares the step with the request.
+  for (const label of ['extend', 'fund', 'pause', 'withdraw', 'update_params', 'close']) {
+    const other = [], labelled = service({submit: confirmed});
+    let settled = false;
+    const ask = async (path, body) => {
+      if (path === 'native/deploy/prepare' && !settled && !labelled.state.installed) return {policyId, walletKind: 'standard', wallet: 'CWALLET', step: step(label, 3)};
+      if (path === 'native/owner/submit' && body.payload.includes(label)) { settled = true; return confirmed(body); }
+      return labelled.ask(path, body);
+    };
+    await installAndFund({ask, sign: intents(other), journal: journalOf(), key: `flow:${label}`, policyId, agent, amount, reviewed: policy, onStep() {}});
+    const {installation: _, ...unnamed} = base;
+    assert.deepEqual(other[0], [label, {action: 'create_wallet', ...unnamed, amount}], label);
+  }
   const {installation: _, ...unnamed} = base;
-  assert.deepEqual(renewal, [['extend', {action: 'extend', ...unnamed, wallet: 'CWALLET'}], ['create_wallet', {action: 'create_wallet', ...unnamed, amount}]]);
-  // A Custom wallet: the creation and the renewal name the code of the owner's own build.
+  // A Custom wallet: the creation names the code of the owner's own build.
   const custom = [];
   await installAndFund({ask: customService({held: true}).ask, sign: intents(custom), journal: journalOf(), key: 'flow:custom', policyId, agent, amount,
     reviewed: policy, walletKind: 'custom', onStep() {}, build: async () => hash(9)});
@@ -1462,14 +1466,6 @@ test('a transaction step that the workflow cannot name for the owner is never si
     /signed-in owner account is missing/);
   await refusedWith(updateParams({ask: updates({submit: confirmed}).ask, sign: none(), journal: journalOf(), key: 'u:2', policyId, params: {p: {Int: '1'}}, installed: undefined, onStep() {}}),
     /installed policy that you reviewed is missing/);
-  // A deployment signs the creation and a renewal only: any other step of the service is not signed.
-  for (const action of ['fund', 'pause', 'withdraw', 'update_params', 'close']) {
-    const ask = async path => path === 'native/deploy/prepare' ? {policyId, walletKind: 'standard', wallet: 'CWALLET', step: step(action, 1)} : assert.fail(path);
-    await refusedWith(installAndFund({ask, sign: none(), journal: journalOf(), key: `d:${action}`, policyId, agent, amount, onStep() {}}), /a deployment does not sign/);
-  }
-  // A renewal without the wallet that it renews.
-  const unnamed = async path => path === 'native/deploy/prepare' ? {policyId, walletKind: 'standard', step: step('extend', 1)} : assert.fail(path);
-  await refusedWith(installAndFund({ask: unnamed, sign: none(), journal: journalOf(), key: 'd:extend', policyId, agent, amount, onStep() {}}), /a deployment does not sign/);
   // The service names another owner than the signed-in account for the wallet account.
   const {chain, world} = keypairRail();
   await refusedWith(installAndFund({ask: keypairService().ask, sign: none(), journal: journalOf(), key: 'n:owner', policyId, agent, amount, owner: 'ANOTHER',
