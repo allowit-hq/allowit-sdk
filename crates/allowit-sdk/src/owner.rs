@@ -52,6 +52,7 @@ impl Context<'_> {
 pub use allowit_core::vendor::owner::{
     Activate, Comparison, Counters, Deploy, EditParams, HostPlacement, NativePlacement,
     NativeWalletAsset, PairedExport, Revise, Setup, StateReadback, UpdateParams, Verification,
+    WalletStep, WalletStepAction,
 };
 pub use allowit_core::vendor::runtime::ParamsUpdate;
 pub fn deploy(cx: &Context<'_>, request: Deploy<'_>) -> Result<serde_json::Value> {
@@ -153,6 +154,19 @@ pub fn update_params(cx: &Context<'_>, request: UpdateParams<'_>) -> Result<serd
     for_network(cx.network)?
         .owner()
         .update_params(&cx.provider_context(&store), request)
+}
+/// One owner step on an installed wallet without the server: pause, resume, a return of funds
+/// or the close of the wallet. The rail of the network builds the step from the owner's
+/// document and the RPC endpoint of `cx`, the owner's key signs it, and the rail sends it to
+/// the network. The context's server authority is checked against the document as for every
+/// owner command, from the caller's own configuration: no request reaches the server, so the
+/// step works while the server does not answer. It is resume-safe under its request ID.
+pub fn wallet_step(cx: &Context<'_>, request: WalletStep<'_>) -> Result<serde_json::Value> {
+    cx.check()?;
+    let store = || owner_store(cx.root, cx.network);
+    for_network(cx.network)?
+        .owner()
+        .wallet_step(&cx.provider_context(&store), request)
 }
 /// One owner route that needs no rail step, such as the owner's reputation vote. The SDK signs
 /// the owner in ([`crate::owner_session::Session`]): the rail of the network only signs the
