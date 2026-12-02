@@ -133,17 +133,17 @@ const carried = asset => asset === undefined || asset === null ? null : {symbol:
 /**
  * Asks the rail whether a keypair wallet's bytes move `asset`, the carried asset of the reviewed policy: signed setup
  * bytes, or the funding step that the service prepared. The rail reads and compares the asset. Its refusal reaches the
- * host with the rail's typed code; a saved setup stays saved and nothing is signed. A rail without the check cannot
+ * host with the rail's typed code; a saved setup stays saved. A rail without the check cannot
  * confirm either.
  */
 async function checkAsset(setup, payload, network, asset) {
   if (typeof setup?.checkAsset !== 'function')
-    throw new OwnerFlowError('This network cannot check the asset of the wallet\'s transaction. Nothing was signed; a saved setup stays saved.', ASSET_MISMATCH, false);
+    throw new OwnerFlowError('This network cannot check the asset of the wallet\'s transaction. A saved setup stays saved.', ASSET_MISMATCH, false);
   try {
     await setup.checkAsset(payload, network, asset);
   } catch (cause) {
     const code = object(cause) && typeof cause.code === 'string' ? cause.code : ASSET_MISMATCH;
-    throw new OwnerFlowError(cause instanceof Error && cause.message ? cause.message : 'The wallet\'s transaction moves another asset than this policy. Nothing was signed.', code, false, cause);
+    throw new OwnerFlowError(cause instanceof Error && cause.message ? cause.message : 'The wallet\'s transaction moves another asset than this policy.', code, false, cause);
   }
 }
 
@@ -201,7 +201,7 @@ async function retainedSetup(chain, raw, network, wallet, identity, asset) {
  */
 async function setUpKeypairWallet(setup, chain, {network, owner, agent, server, amount, asset, sign, intent, onStep, journal, key}) {
   const pending = cause => new OwnerFlowError('The network did not confirm the wallet setup. The signed setup stays saved: resume to check it. Nothing is signed twice.', null, true, cause);
-  const unreadable = () => new OwnerFlowError('The saved signed wallet setup is unreadable. It stays saved; nothing was signed.', null, false);
+  const unreadable = () => new OwnerFlowError('The saved signed wallet setup is unreadable. It stays saved.', null, false);
   const done = (wallet, hash, ledger) => ({wallet, transactionHash: hash, ledger, configuration: setup.configuration(network, wallet, owner, agent, server, asset)});
   const raw = journal.get(key);
   if (raw !== null) {
@@ -246,7 +246,7 @@ async function setUpKeypairWallet(setup, chain, {network, owner, agent, server, 
   }
   // A rail that sets up keypair wallets without checking their asset cannot set one up: nothing is prepared.
   if (typeof setup.checkAsset !== 'function')
-    throw new OwnerFlowError('This network cannot check the asset of a wallet setup. Nothing was signed.', ASSET_MISMATCH, false);
+    throw new OwnerFlowError('This network cannot check the asset of a wallet setup.', ASSET_MISMATCH, false);
   onStep('Preparing the wallet…');
   const failed = cause => new OwnerFlowError(cause instanceof Error && cause.message ? cause.message : 'The wallet account could not be set up.', null, false, cause);
   const prepared = await setup.prepare({network, owner, agent, server, amount, asset}).catch(cause => {throw failed(cause);});
@@ -399,7 +399,7 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
       if (code === OWNER_TRANSACTION_PENDING)
         throw new OwnerFlowError('The network has not settled the signed step yet. Resume in a moment; do not sign again.', code, true, error);
       if (code === NETWORK_UNAVAILABLE && about.retry === 'same_request_id')
-        throw new OwnerFlowError('The network is unavailable. Nothing was sent; resume to send the same signed step.', code, true, error);
+        throw new OwnerFlowError('The network is unavailable. Resume to send the same signed step.', code, true, error);
       throw new OwnerFlowError(error instanceof Error && error.message ? error.message : 'The signed owner step was not confirmed.',
         typeof code === 'string' ? code : null, false, error);
     }
@@ -436,7 +436,7 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
  * signature of the wallet's owner, as the network names it, is kept: another account's signature would be refused and
  * sent again forever.
  */
-async function ownerApproval(chain, {network, sign, onStep}, message, wallet, {then, prompt, kept}) {
+async function ownerApproval(chain, {network, sign, onStep}, message, wallet, {then, prompt}) {
   const signer = await chain.approval.walletOwner(network, wallet).catch(() => null);
   if (typeof signer !== 'string' || !signer)
     throw new OwnerFlowError(`The owner of the wallet account could not be read from the network. ${then}`, null, true);
@@ -444,10 +444,10 @@ async function ownerApproval(chain, {network, sign, onStep}, message, wallet, {t
   const step = chain.approval.step(message);
   const signature = signatureBytes(await sign(step));
   if (!chain.approval.signedBy(signer, step.hash, signature))
-    throw new OwnerFlowError(`Your wallet signed with another account than the owner. Nothing was ${kept}; sign with the owner account.`, null, false);
+    throw new OwnerFlowError('Your wallet signed with another account than the owner. Sign with the owner account.', null, false);
   return {signer, signature};
 }
-const noApproval = () => new OwnerFlowError('This network signs no policy approval. Nothing was signed.', null, false);
+const noApproval = () => new OwnerFlowError('This network signs no policy approval.', null, false);
 
 /**
  * What the owner asked for with one transaction step: Core's `OwnerIntent`. Every value is an input of the workflow,
@@ -468,7 +468,7 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   // The wallet kind that the owner reviewed decides the workflow, never the service's reply: whether the owner sets up a
   // wallet account, and whether a creation needs the owner's build.
   if (!WALLET_KINDS.includes(walletKind))
-    throw new OwnerFlowError('The wallet kind that you reviewed is missing. Nothing was signed.', null, false);
+    throw new OwnerFlowError('The wallet kind that you reviewed is missing.', null, false);
   const fundedKey = `${key}:funded`;
   /** The owner's intent of one transaction step of this run. */
   const intent = (action, more = {}) => intentOf({owner, walletKind, reviewed, installation}, asset, action, {agent, ...more});
@@ -487,7 +487,7 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   // A Custom wallet's owner signs nothing new without the build hook, not even the funding of a wallet that is already
   // installed: the hook runs only when a build is needed.
   if (walletKind === 'custom' && typeof build !== 'function')
-    throw new OwnerFlowError('This Custom wallet runs code that you build from its policy. Build it, then deploy again. Nothing was signed.', CUSTOM_BUILD_MISSING, false);
+    throw new OwnerFlowError('This Custom wallet runs code that you build from its policy. Build it, then deploy again.', CUSTOM_BUILD_MISSING, false);
   let wallet;
   // True when the deployment names a keypair wallet: its funding step pays the reviewed asset, which the rail checks.
   let keypairWallet = false;
@@ -535,11 +535,11 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     if (!object(approval) || approval.required !== true) return;
     if (!chain.approval) throw noApproval();
     const fields = chain.approval.read(approval.message, network);
-    if (!reviewed) throw new OwnerFlowError('The policy that you reviewed is missing. Nothing was signed.', null, false);
+    if (!reviewed) throw new OwnerFlowError('The policy that you reviewed is missing.', null, false);
     if (!fields || fields.policyId !== policyId || fields.wallet !== account || !chain.approval.holds(fields, account, {...reviewed, asset}))
-      throw new OwnerFlowError('The approval differs from the policy that you reviewed or from its wallet account. Nothing was signed.', null, false);
+      throw new OwnerFlowError('The approval differs from the policy that you reviewed or from its wallet account.', null, false);
     const {signer, signature} = await ownerApproval(chain, {network, sign, onStep}, approval.message, account,
-      {then: 'Resume to read it again.', prompt: 'Sign the approval of the policy in your wallet…', kept: 'sent'});
+      {then: 'Resume to read it again.', prompt: 'Sign the approval of the policy in your wallet…'});
     await ask('micro/allocation/confirm', {id: policyId, revision: fields.revision, sourceApproval: [{signer, signature}]});
     receipts.push({policyId, action: APPROVE_POLICY, status: 'confirmed', transactionHash: ''});
   };
@@ -550,10 +550,10 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   const ownerBuild = async () => {
     if (built !== null) return built;
     if (typeof build !== 'function')
-      throw new OwnerFlowError('This Custom wallet runs code that you build from its policy. Build it, then deploy again. Nothing was signed.', CUSTOM_BUILD_MISSING, false);
+      throw new OwnerFlowError('This Custom wallet runs code that you build from its policy. Build it, then deploy again.', CUSTOM_BUILD_MISSING, false);
     const codeHash = await build();
     if (typeof codeHash !== 'string' || !/^[0-9a-f]{64}$/.test(codeHash))
-      throw new OwnerFlowError('The build returned no code hash. Nothing was signed.', null, false);
+      throw new OwnerFlowError('The build returned no code hash.', null, false);
     built = codeHash;
     return built;
   };
@@ -573,7 +573,7 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
         // The refusal names the wallet kind that the service would set up: another one than the reviewed kind signs
         // nothing.
         if (!object(details) || details.walletKind !== walletKind)
-          throw new OwnerFlowError('The service prepared another wallet kind than the one that you reviewed. Nothing was signed.', null, false);
+          throw new OwnerFlowError('The service prepared another wallet kind than the one that you reviewed.', null, false);
         await setUpWallet(details);
         keypairSetUp = true;
         i--;
@@ -590,7 +590,7 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     }
     if (!object(reply) || reply.policyId !== policyId) throw new OwnerFlowError('The deployment reply names a different policy.', null, false);
     if (reply.walletKind !== walletKind)
-      throw new OwnerFlowError('The service prepared another wallet kind than the one that you reviewed. Nothing was signed.', null, false);
+      throw new OwnerFlowError('The service prepared another wallet kind than the one that you reviewed.', null, false);
     wallet = installedWallet(reply);
     if (wallet && walletKind === 'native') {
       keypairWallet = true;
@@ -609,14 +609,14 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     if (wallet) break;
     // A Native wallet is set up by the keypair setup alone: a reply of it that names no wallet account signs no step.
     if (walletKind === 'native')
-      throw new OwnerFlowError('The service prepared a step for a Native wallet that names no wallet account. Nothing was signed.', null, false);
+      throw new OwnerFlowError('The service prepared a step for a Native wallet that names no wallet account.', null, false);
     const step = stepOf(reply.step);
     if (!step) throw new OwnerFlowError('The service did not prepare an owner step for this policy.', null, false);
     // The owner signs a Custom wallet's creation only for the code of the owner's own build.
     if (walletKind === 'custom' && step.action === 'create_wallet') {
       const codeHash = await ownerBuild();
       if (!object(reply.deployment) || reply.deployment.wasmHash !== codeHash)
-        throw new OwnerFlowError('The wallet creation names other code than your build. Nothing was signed.', CUSTOM_CODE_HASH_MISMATCH, false);
+        throw new OwnerFlowError('The wallet creation names other code than your build.', CUSTOM_CODE_HASH_MISMATCH, false);
     }
     // A deployment signs the creation of the reviewed wallet, which funds it, and a renewal of its lifetime. The intent
     // of each is the workflow's own: the rail refuses a step that is another one.
@@ -730,15 +730,15 @@ async function runUpdate(chain, {network, ask, sign, journal, key, policyId, own
   if (message !== null) {
     if (!chain.approval) throw noApproval();
     const fields = chain.approval.read(message, network);
-    if (!fields || fields.policyId !== policyId) throw new OwnerFlowError('The approval differs from this change. Nothing was signed.', null, false);
+    if (!fields || fields.policyId !== policyId) throw new OwnerFlowError('The approval differs from this change.', null, false);
     // The owner signs only the reviewed policy with this change: the same wallet, source and rules, each changed param
     // at exactly its requested value, and every other value as it is installed.
     if (!installed || !object(installed.params))
-      throw new OwnerFlowError('The installed policy that you reviewed is missing. Nothing was signed.', null, false);
+      throw new OwnerFlowError('The installed policy that you reviewed is missing.', null, false);
     if (!chain.approval.holds(fields, installed.wallet, {source: installed.source, rules: installed.rules, params: {...installed.params, ...params}, tier: installed.tier, asset}))
-      throw new OwnerFlowError('The approval names another policy or other values than this change. Nothing was signed.', null, false);
+      throw new OwnerFlowError('The approval names another policy or other values than this change.', null, false);
     const {signer, signature} = await ownerApproval(chain, {network, sign, onStep}, message, fields.wallet,
-      {then: 'Nothing was signed; try again.', prompt: 'Sign the approval of the new values in your wallet…', kept: 'saved'});
+      {then: 'Try again.', prompt: 'Sign the approval of the new values in your wallet…'});
     // The signed approval is saved before it leaves: a lost reply is settled from it, never signed again.
     const approval = {...identity, message, signer, signature};
     journal.set(approvalKey, JSON.stringify(approval));
