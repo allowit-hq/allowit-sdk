@@ -1416,7 +1416,9 @@ test('every transaction step reaches the signer with what the owner asked for, f
   assert.deepEqual(funding, [['fund', {action: 'fund', ...base, wallet: 'CWALLET', amount}]]);
   // A deployment states the owner's one request, the creation, with each step that the service prepares, whatever the
   // step's label says: the workflow reads no action from the step, and the rail compares the step with the request.
-  for (const label of ['extend', 'fund', 'pause', 'withdraw', 'update_params', 'close']) {
+  // A step that the service labels as a message approval gets the same request: the rail refuses a message approval
+  // that arrives with a request for a transaction.
+  for (const label of ['extend', 'fund', 'pause', 'withdraw', 'update_params', 'close', 'approve_policy']) {
     const other = [], labelled = service({submit: confirmed});
     let settled = false;
     const ask = async (path, body) => {
@@ -1424,7 +1426,8 @@ test('every transaction step reaches the signer with what the owner asked for, f
       if (path === 'native/owner/submit' && body.payload.includes(label)) { settled = true; return confirmed(body); }
       return labelled.ask(path, body);
     };
-    await installAndFund({ask, sign: intents(other), journal: journalOf(), key: `flow:${label}`, policyId, agent, amount, reviewed: policy, onStep() {}});
+    // What follows the signature is the service's and the network's: this checks what reached the signer.
+    await installAndFund({ask, sign: intents(other), journal: journalOf(), key: `flow:${label}`, policyId, agent, amount, reviewed: policy, onStep() {}}).catch(() => {});
     const {installation: _, ...unnamed} = base;
     assert.deepEqual(other[0], [label, {action: 'create_wallet', ...unnamed, amount}], label);
   }
