@@ -173,8 +173,8 @@ importers:
         specifier: github:allowit-hq/allowit-contracts-solana#fa0e8dc90fb8e8414dcfe46afc048a61e796ddda&path:/npm/solana
         version: https://codeload.github.com/allowit-hq/allowit-contracts-solana/tar.gz/fa0e8dc90fb8e8414dcfe46afc048a61e796ddda#path:/npm/solana
       '@allowit/stellar':
-        specifier: github:allowit-hq/allowit-contracts-stellar#718cce3c720c756669cc3a1ce7d0bdb88c109de1&path:/npm/stellar
-        version: https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/718cce3c720c756669cc3a1ce7d0bdb88c109de1#path:/npm/stellar(debug@4.4.3)
+        specifier: github:allowit-hq/allowit-contracts-stellar#482f5ed15f264f5668457fcb0e6201d7a3c42cb6&path:/npm/stellar
+        version: https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/482f5ed15f264f5668457fcb0e6201d7a3c42cb6#path:/npm/stellar(debug@4.4.3)
     devDependencies:
       typescript:
         specifier: 5.9.3
@@ -190,8 +190,8 @@ packages:
     resolution: {gitHosted: true, integrity: sha512-+L67roQTF8R1TMburVqcQBczCZAnUDzYb4So3WkdF8/chpNFur5bPpHa5UJZ8Y4I8Z2kS+Wvm66XW5DL8CH6Rg==, path: /npm/solana, tarball: https://codeload.github.com/allowit-hq/allowit-contracts-solana/tar.gz/fa0e8dc90fb8e8414dcfe46afc048a61e796ddda}
     version: 0.1.0
 
-  '@allowit/stellar@https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/718cce3c720c756669cc3a1ce7d0bdb88c109de1#path:/npm/stellar':
-    resolution: {gitHosted: true, integrity: sha512-lIgJ5brR0wW0HnDkWC6YY8wp2IaJZUHxrj3zCK5O+M3wABr1GLGMajUVw/CiIP3JPDRP/7T1oVrQYwkO9lCb/A==, path: /npm/stellar, tarball: https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/718cce3c720c756669cc3a1ce7d0bdb88c109de1}
+  '@allowit/stellar@https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/482f5ed15f264f5668457fcb0e6201d7a3c42cb6#path:/npm/stellar':
+    resolution: {gitHosted: true, integrity: sha512-P4VCaIGmItGtLfeF1yWLioXFLamEewDrukHMFlYJsXkAWhfR7VNmQ9xIHpH+8cejUBdyMW3OVEwVdH2t2MY3Uw==, path: /npm/stellar, tarball: https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/482f5ed15f264f5668457fcb0e6201d7a3c42cb6}
     version: 0.4.0
 
   '@exodus/bytes@1.16.0':
@@ -406,7 +406,7 @@ snapshots:
       '@noble/curves': 1.9.7
       '@noble/hashes': 1.8.0
 
-  '@allowit/stellar@https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/718cce3c720c756669cc3a1ce7d0bdb88c109de1#path:/npm/stellar(debug@4.4.3)':
+  '@allowit/stellar@https://codeload.github.com/allowit-hq/allowit-contracts-stellar/tar.gz/482f5ed15f264f5668457fcb0e6201d7a3c42cb6#path:/npm/stellar(debug@4.4.3)':
     dependencies:
       '@allowit/core': https://codeload.github.com/allowit-hq/allowit-core/tar.gz/463c244aec5111c36d0cb09db6de312c6bd737f4
       '@noble/curves': 1.9.7
