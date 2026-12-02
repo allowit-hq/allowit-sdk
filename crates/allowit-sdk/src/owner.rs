@@ -101,9 +101,9 @@ pub fn export(
         .install(cx.network, cx.backend, raw)?
         .with_authority(cx.authority)
 }
-/// The setup of an agent's own wallet account by the network's rail. `request.asset` is the
-/// asset that the owner confirmed: the rail signs and resumes the setup only for that asset, and
-/// refuses a funded setup that names none. A host shows the owner the asset that it passes here.
+/// The setup of an agent's own wallet by the network's rail. `request.asset` is the asset that
+/// the owner confirmed: the rail signs and resumes the setup only for that asset. A host shows
+/// the owner the asset and the amount that it passes here.
 pub fn setup(cx: &Context<'_>, request: Setup<'_>) -> Result<serde_json::Value> {
     cx.check()?;
     let store = || owner_store(cx.root, cx.network);
