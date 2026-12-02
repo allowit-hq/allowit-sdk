@@ -13,6 +13,8 @@ const sha = text => createHash('sha256').update(text).digest('hex');
 const step = (action, n) => ({action, payload: `unsigned-${action}-${n}`, transactionHash: hash(n), expiresAt: Math.floor(Date.now() / 1000) + 300});
 const savedStep = (action, n) => ({action, payload: `unsigned-${action}-${n}`, hash: hash(n), expiresAt: Math.floor(Date.now() / 1000) - 60});
 const refusal = (code, details, status = 409) => Object.assign(new Error(code), {status, code, details});
+/** A statement of what was, or was not, signed, sent or saved in the past. */
+const CLAIM = /\b(nothing|no \w+( \w+)?) (was|were|has been) (signed|sent|saved)\b|\b(was|were) not (signed|sent|saved)\b|\b(signed|sent|saved) nothing\b/i;
 
 /**
  * The rail's hooks. History holds every asked transaction as successful in ledger 7 unless `history` answers it; an
@@ -754,15 +756,15 @@ test('a deployment signs the approval only of the reviewed policy for the new wa
   }
 });
 
-// TASK-1317: a refusal of an owner step names what that step did not sign or send. It claims nothing about the earlier
-// steps of the run: here the setup of the same run was signed, sent and registered, and it funded the wallet.
-test('a refused approval after a setup that funded the wallet names only the approval', async () => {
-  const claim = /nothing was (signed|sent|saved)/i;
+// TASK-1317: a refusal of an owner step gives its reason and the next step. It claims nothing about what the run signed
+// or sent: here the setup of the same run was signed, sent and registered, and it funded the wallet.
+test('a refused approval after a setup that funded the wallet claims nothing about what was signed or sent', async () => {
+  const claim = CLAIM;
   for (const [name, {owners, sign, message, policy = reviewed()}, expected] of [
-    ['another account signs', {sign: ownerSigns([], 'STRANGER')}, /^Your wallet signed with another account than the owner\. The approval was not sent; sign with the owner account\.$/],
+    ['another account signs', {sign: ownerSigns([], 'STRANGER')}, /^Your wallet signed with another account than the owner\. Sign with the owner account\.$/],
     ['the owner cannot be read', {owners: new Map(), sign: ownerSigns([])}, /^The owner of the wallet account could not be read from the network\. Resume to read it again\.$/],
-    ['another policy', {sign: ownerSigns([]), message: approvalMessage({wallet: 'WALLET-1', source: 'other'})}, /^The approval differs from the policy that you reviewed or from its wallet account\. The approval was not signed\.$/],
-    ['nothing reviewed', {sign: ownerSigns([]), policy: null}, /^The policy that you reviewed is missing\. The approval was not signed\.$/],
+    ['another policy', {sign: ownerSigns([]), message: approvalMessage({wallet: 'WALLET-1', source: 'other'})}, /^The approval differs from the policy that you reviewed or from its wallet account\.$/],
+    ['nothing reviewed', {sign: ownerSigns([]), policy: null}, /^The policy that you reviewed is missing\.$/],
   ]) {
     const {chain, world} = keypairRail({owners}), journal = journalOf(), signed = [];
     const {ask, calls, state} = keypairService({message});
@@ -774,22 +776,25 @@ test('a refused approval after a setup that funded the wallet names only the app
     // The setup of this run was signed and sent, the service registered the wallet, and the setup funded it.
     assert.deepEqual([signed, world.sent.length, world.created, state.wallet], [['set_up_wallet'], 1, ['WALLET-1'], 'WALLET-1'], name);
     assert.deepEqual(JSON.parse(journal.get('flow:funded')), {policyId, agent, amount}, name);
-    // The approval was not sent, and the message says that and no more.
+    // The approval did not reach the service, and the message gives the reason and no claim.
     assert.ok(!calls.some(([path]) => path === 'micro/allocation/confirm'), name);
     assert.match(error.message, expected, name);
     assert.doesNotMatch(error.message, claim, name);
   }
-  // A network that signs no approval says so of the approval alone.
+  // A network that signs no approval says that and no more.
   const {chain, world} = keypairRail(), journal = journalOf();
   delete chain.approval;
   const error = await installAndFund({ask: keypairService().ask, sign: ownerSigns([]), journal, key: 'flow', policyId, agent, amount, reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain).then(() => null, e => e);
   assert.deepEqual(world.created, ['WALLET-1']);
-  assert.equal(error.message, 'This network signs no policy approval. The approval was not signed.');
+  assert.equal(error.message, 'This network signs no policy approval.');
 });
 
-test('no text of the owner workflow claims that nothing was signed, sent or saved', async () => {
+test('no error text of the owner workflow claims what was or was not signed, sent or saved', async () => {
   const text = await readFile(new URL('../src/owner-workflow.js', import.meta.url), 'utf8');
-  assert.deepEqual(text.split('\n').filter(line => /nothing was (signed|sent|saved)/i.test(line)), []);
+  assert.deepEqual(text.split('\n').filter(line => line.includes('OwnerFlowError(') && CLAIM.test(line)), []);
+  // The pattern finds the claims that the workflow made.
+  for (const made of ['Nothing was sent; sign with the owner account.', 'It stays saved; nothing was signed.', 'The approval was not sent', 'No transaction was sent.', 'This step signed nothing'])
+    assert.match(made, CLAIM, made);
 });
 
 /** A service that prepares a keypair wallet's change as an approval message. */
@@ -1022,7 +1027,7 @@ test('a keypair change signed by another account is refused before it is saved, 
   const journal = journalOf();
   const {ask, submitted} = approvals(approvalMessage(), [done]);
   const input = {journal, key: 'w', policyId, params: change, installed: installed('WALLET-1'), onStep() {}, ask};
-  await assert.rejects(updateParams({...input, sign: ownerSigns([], 'STRANGER')}, chain), /another account than the owner\. The approval was not saved; sign with the owner account\.$/);
+  await assert.rejects(updateParams({...input, sign: ownerSigns([], 'STRANGER')}, chain), /another account than the owner\. Sign with the owner account\.$/);
   assert.deepEqual([journal.map.size, submitted.length], [0, 0]);
   // An owner that the network cannot name signs nothing.
   const {chain: unnamed} = keypairRail();
@@ -1093,7 +1098,7 @@ test('a Custom creation that names other code than the owner build is never sign
   const svc = customService({held: true, named: hash(8)});
   await assert.rejects(
     installAndFund({ask: svc.ask, sign: signer(signed), journal: journalOf(), key, policyId, agent, amount, walletKind: 'custom', onStep() {}, build: async () => hash(9)}),
-    error => error instanceof OwnerFlowError && error.code === 'custom_code_hash_mismatch' && /The wallet creation was not signed\.$/.test(error.message));
+    error => error instanceof OwnerFlowError && error.code === 'custom_code_hash_mismatch' && error.message === 'The wallet creation names other code than your build.');
   assert.deepEqual(signed, []);
   // Without a build hook the workflow cannot check the code: it signs nothing.
   const missing = customService({held: true});
@@ -1145,7 +1150,7 @@ test('a Custom wallet that is already installed is funded only with the build ho
   };
   await assert.rejects(
     installAndFund({ask, sign: signer(signed), journal: journalOf(), key, policyId, agent, amount, walletKind: 'custom', onStep() {}}),
-    error => error instanceof OwnerFlowError && error.code === 'custom_build_missing' && /No new step was signed\.$/.test(error.message));
+    error => error instanceof OwnerFlowError && error.code === 'custom_build_missing' && /Build it, then deploy again\.$/.test(error.message));
   assert.deepEqual([signed, calls], [[], []]);
   // With the hook, the installed wallet is funded and no build runs: the creation is already done.
   const builds = [];
