@@ -55,85 +55,30 @@ pub fn build(
     rail.execution()
         .build(&profile.inner, &|| execution_store(root, rail), rpc, r)
 }
-/// The server codes of a reply that asks for another read of the same request ID.
-const READ_AGAIN: [&str; 2] = ["operation_unresolved", "operation_changed"];
-/// The server codes of a 409 that refuses an operation also after its signature: the policy or
-/// the wallet's simulation refused it, or the server refused the submission and the rail's
-/// status read showed that it sent nothing.
-const REFUSED: [&str; 3] = ["policy_denied", "wallet_rejected", "operation_refused"];
-/// What the caller reads after the sender's text of a reply that asks for another read of a
-/// request that this client has not signed.
-const NOTHING_SIGNED: &str =
-    "This client signed nothing for this request ID: send the request again";
-/// What the caller reads after the sender's text of a reply that leaves an operation open.
+/// What the caller reads after the sender's text of a server reply that left an operation open.
 const UNRESOLVED: &str =
     "The operation is not resolved: keep the request ID and read its status before you pay again";
 
-/// The SDK's reading of a server reply that a rail returned as an error: a definite refusal, or
-/// an operation that is not resolved. The rail reports the reply as its sender gave it (status,
-/// code, text and details) and decides nothing; `signed` says whether this client's journal
-/// holds a signature for the request ID.
+/// The SDK's reading of a server reply that a rail returned as an error. The rail reports the
+/// reply as its sender gave it (status, code, text and details), and it marks the outcome
+/// uncertain when its own submit and status steps could not establish it. The SDK decides what
+/// the caller is told:
 ///
-/// - An error without a status is no server reply, and a `network_unavailable` reply names its
-///   own retry: both stay as they are.
-/// - Before a signature, every reply is a definite refusal: nothing of the request can be in
-///   flight, so it is never reported as an unresolved operation, whatever its status or code.
-///   The sender's text stands alone. Only a reply that the rail left open for another read
-///   says that nothing is signed, because it stops being uncertain.
-/// - After a signature, only a 409 with a refusing code that the rail did not leave uncertain is
-///   a definite refusal. Every other reply leaves the operation unresolved: the error becomes
-///   uncertain, and its message tells the caller to keep the request ID.
+/// - A reply that the rail left uncertain is an unresolved operation: after the sender's text,
+///   the message says to keep the request ID and to read its status.
+/// - Every other reply is the sender's refusal, as the sender worded it. The SDK adds nothing to
+///   it: a refused preparation, a denial or a rejection is not reported as an unresolved
+///   operation.
 ///
-/// The message keeps the sender's own text first.
-pub fn reply(error: Error, signed: bool) -> Error {
-    let Some(status) = error.status else {
-        return error;
-    };
-    if error.code == crate::transport_failure::NETWORK_UNAVAILABLE {
-        return error;
-    }
-    let uncertain = Error::uncertain("").code;
-    let code = error.api_code.as_deref();
-    let then = |text: &str| format!("{}. {text}", error.message.trim_end_matches('.'));
-    if !signed {
-        if error.code != uncertain {
-            return error;
-        }
-        // A reply that the rail left for another read is still a refusal of this request.
-        return Error {
-            code: Error::api(status, "").code,
-            message: then(NOTHING_SIGNED),
-            ..error
-        };
-    }
-    let refused = error.code != uncertain
-        && status == 409
-        && code.is_some_and(|code| REFUSED.contains(&code) && !READ_AGAIN.contains(&code));
-    if refused {
+/// The exit class of the error stays the rail's: the SDK holds no evidence of its own that an
+/// operation was or was not sent. An error without a status is no server reply and stays whole.
+pub fn reply(error: Error) -> Error {
+    if error.status.is_none() || error.code != Error::uncertain("").code {
         return error;
     }
     Error {
-        code: uncertain,
-        message: then(UNRESOLVED),
+        message: format!("{}. {UNRESOLVED}", error.message.trim_end_matches('.')),
         ..error
-    }
-}
-/// Whether the journal of `rail` holds a signature of this client for the request `id` of
-/// `wallet`. A journal that cannot be read proves nothing, so it counts as signed.
-fn signed(
-    rail: &'static dyn plugins::RailPlugin,
-    root: &Path,
-    network: &str,
-    wallet: &str,
-    id: &str,
-) -> bool {
-    match rail
-        .execution()
-        .retained(&|| execution_store(root, rail), network, Some(wallet), id)
-    {
-        Ok(Some(original)) => original.signed(),
-        Ok(None) => false,
-        Err(_) => true,
     }
 }
 pub fn execute(
@@ -144,11 +89,7 @@ pub fn execute(
     r: &Request,
 ) -> Result<Outcome> {
     profile.require_authority()?;
-    let (network, wallet) = {
-        let about = profile.description();
-        (about.network.clone(), about.wallet.clone())
-    };
-    let rail = rail_for_operation(&network, &r.op)?;
+    let rail = rail_for_operation(&profile.description().network, &r.op)?;
     rail.execution()
         .execute(
             profile.inner,
@@ -157,12 +98,7 @@ pub fn execute(
             rpc,
             r,
         )
-        // The journal after the call says whether a signature of this request exists.
-        .map_err(|error| {
-            let signed =
-                error.status.is_some() && signed(rail, root, &network, &wallet, &r.request_id);
-            reply(error, signed)
-        })
+        .map_err(reply)
 }
 pub fn status(
     profile: Profile,
@@ -172,11 +108,7 @@ pub fn status(
     id: &str,
     wait: Duration,
 ) -> Result<Outcome> {
-    let (network, wallet) = {
-        let about = profile.description();
-        (about.network.clone(), about.wallet.clone())
-    };
-    let rail = for_network(&network)?;
+    let rail = for_network(&profile.description().network)?;
     rail.execution()
         .status(
             profile.inner,
@@ -186,10 +118,7 @@ pub fn status(
             id,
             wait,
         )
-        .map_err(|error| {
-            let signed = error.status.is_some() && signed(rail, root, &network, &wallet, id);
-            reply(error, signed)
-        })
+        .map_err(reply)
 }
 /// A limit on the amount of one operation, such as the limit of each payment. The policy checks
 /// it against one request, so it keeps no counter and has no spent or remaining amount.
@@ -313,9 +242,6 @@ pub fn recover(
     request: Option<&Request>,
 ) -> Result<Outcome> {
     let rail = plugins::for_network(signer.network())?;
-    // A recovery without a new request reads the original operation, which is signed. With a
-    // request it prepares and signs again, and the journal then says what it holds.
-    let (network, wallet) = (signer.network().to_owned(), original.binding().wallet);
     rail.execution()
         .recover(
             original,
@@ -326,10 +252,7 @@ pub fn recover(
             wait,
             request,
         )
-        .map_err(|error| {
-            let signed = error.status.is_some() && signed(rail, root, &network, &wallet, id);
-            reply(error, signed)
-        })
+        .map_err(reply)
 }
 
 #[cfg(test)]
@@ -344,7 +267,7 @@ mod tests {
             None => Error::api(status, text),
         }
     }
-    /// The same reply after the rail's own read-again step left it open.
+    /// The same reply after the rail's submit and status steps could not establish the outcome.
     fn left_open(error: Error) -> Error {
         Error {
             code: UNCERTAIN,
@@ -353,78 +276,53 @@ mod tests {
     }
 
     /// TASK-1250: a 409 `service_not_configured` of a preparation, from a missing fee-paying
-    /// account, told the caller to retain the request ID for an unresolved operation, though
-    /// the preparation stopped before the first signature.
+    /// account, told the caller to retain the request ID for an unresolved operation. A reply
+    /// that the rail did not leave uncertain is the sender's refusal: the SDK adds no word of an
+    /// unresolved operation and changes neither its exit class nor its code.
     #[test]
-    fn a_refusal_before_the_first_signature_is_never_an_unresolved_operation() {
-        let sender = "The network holds no account for the server's sending account";
+    fn a_reply_that_the_rail_did_not_leave_uncertain_is_the_senders_refusal() {
+        let sender = "The network holds no account for the server's sending account.";
         for (status, code) in [
             (409, Some("service_not_configured")),
-            (409, Some("operation_unresolved")),
             (409, Some("policy_denied")),
-            (409, None),
+            (409, Some("wallet_rejected")),
+            (409, Some("operation_refused")),
+            (409, Some("operation_expired")),
+            (401, None),
             (500, None),
-            (503, Some("sending_unavailable")),
         ] {
-            for open in [false, true] {
-                let reported = server(status, code, sender);
-                let reported = if open { left_open(reported) } else { reported };
-                let exit = reported.code;
-                let read = reply(reported, false);
-                assert_ne!(read.code, UNCERTAIN, "{status} {code:?}");
-                if !open {
-                    assert_eq!(read.code, exit, "{status} {code:?}");
-                }
-                assert_eq!(
-                    (read.status, read.api_code.as_deref()),
-                    (Some(status), code)
-                );
-                // The sender's text stands; a reply that the rail left open also says why it
-                // is no longer uncertain.
-                let said = if open {
-                    ". This client signed nothing for this request ID: send the request again"
-                } else {
-                    ""
-                };
-                assert_eq!(
-                    read.message,
-                    format!("Allowit returned HTTP {status}: {sender}{said}")
-                );
-                assert!(!read.message.contains("not resolved"));
+            let mut reported = server(status, code, sender);
+            if code == Some("policy_denied") {
+                reported.code = 20;
             }
+            let (exit, message) = (reported.code, reported.message.clone());
+            let read = reply(reported.with_details(serde_json::json!({"rule": "payment_limit"})));
+            assert_eq!(
+                (read.code, read.status, read.api_code.as_deref()),
+                (exit, Some(status), code)
+            );
+            assert_eq!(read.message, message);
+            assert!(!read.message.contains("not resolved"));
+            assert_eq!(
+                read.details,
+                Some(serde_json::json!({"rule": "payment_limit"}))
+            );
         }
     }
 
+    /// The Sol round on 5fd76be: the SDK holds no evidence that an operation was or was not
+    /// sent. It never turns an uncertain outcome into a refusal: a status read of an operation
+    /// that this journal does not hold stays uncertain, whatever the journal says.
     #[test]
-    fn after_a_signature_only_a_refusing_code_is_definite_and_any_other_reply_is_unresolved() {
-        // The policy, the wallet's simulation or the server refused: the sender's text stands.
-        for code in REFUSED {
-            let refused = server(409, Some(code), "The policy denied this operation");
-            let exit = refused.code;
-            let read = reply(refused, true);
-            assert_eq!((read.code, read.api_code.as_deref()), (exit, Some(code)));
-            assert_eq!(
-                read.message,
-                "Allowit returned HTTP 409: The policy denied this operation"
-            );
-            // The rail's status read left the same reply open: it is unresolved.
-            let open = reply(
-                left_open(server(409, Some(code), "The server refused")),
-                true,
-            );
-            assert_eq!(open.code, UNCERTAIN, "{code}");
-        }
-        // Every other reply to a signed request leaves the operation open, by its facts alone.
+    fn a_reply_that_the_rail_left_uncertain_is_an_unresolved_operation_and_stays_uncertain() {
         for (status, code) in [
-            (409, Some("service_not_configured")),
             (409, Some("operation_unresolved")),
             (409, Some("operation_changed")),
-            (409, Some("operation_expired")),
+            (409, Some("operation_refused")),
             (409, None),
             (500, None),
-            (503, Some("policy_denied")),
         ] {
-            let read = reply(server(status, code, "Busy."), true);
+            let read = reply(left_open(server(status, code, "Busy.")));
             assert_eq!(
                 (read.code, read.status, read.api_code.as_deref()),
                 (UNCERTAIN, Some(status), code)
@@ -439,43 +337,23 @@ mod tests {
     }
 
     #[test]
-    fn an_error_that_is_no_server_reply_and_a_network_retry_stay_as_they_are() {
-        for signed in [false, true] {
-            // The rail's own refusal, a local check and a transport failure have no status.
-            for local in [
-                Error::config("The owner account is invalid"),
-                Error::uncertain(
-                    "The transport is uncertain; recover the original request ID with status",
-                ),
-                Error::usage("The amount is invalid"),
-            ] {
-                let (code, message) = (local.code, local.message.clone());
-                let read = reply(local, signed);
-                assert_eq!((read.code, read.message), (code, message));
-            }
-            // The server got no answer from the rail network: the reply names its own retry.
-            let mut unavailable =
-                Error::api(503, "network unavailable; retry with the same request ID");
-            unavailable.code = crate::transport_failure::NETWORK_UNAVAILABLE;
-            let read = reply(unavailable, signed);
-            assert_eq!(read.code, crate::transport_failure::NETWORK_UNAVAILABLE);
-            assert_eq!(
-                read.message,
-                "Allowit returned HTTP 503: network unavailable; retry with the same request ID"
-            );
-        }
-    }
-
-    #[test]
-    fn the_details_of_a_reply_stay_with_it() {
-        let details = serde_json::json!({"rule": "payment_limit"});
-        for signed in [false, true] {
-            let read = reply(
-                server(409, Some("service_not_configured"), "x").with_details(details.clone()),
-                signed,
-            );
-            assert_eq!(read.details, Some(details.clone()));
-            assert!(!read.config);
+    fn an_error_that_is_no_server_reply_stays_whole() {
+        // The rail's own refusal, a local check and a transport failure have no status; a
+        // network retry has its own exit class and names its own next step.
+        let mut unavailable =
+            Error::api(503, "network unavailable; retry with the same request ID");
+        unavailable.code = crate::transport_failure::NETWORK_UNAVAILABLE;
+        for local in [
+            Error::config("The owner account is invalid"),
+            Error::uncertain(
+                "The transport is uncertain; recover the original request ID with status",
+            ),
+            Error::usage("The amount is invalid"),
+            unavailable,
+        ] {
+            let (code, message) = (local.code, local.message.clone());
+            let read = reply(local);
+            assert_eq!((read.code, read.message), (code, message));
         }
     }
 }

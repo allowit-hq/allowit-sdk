@@ -35,9 +35,10 @@ pub const MAX_BODY_BYTES: usize = 8 << 20;
 pub const SELLER_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEADERS: usize = 32;
 
-/// The catalogue code of a seller call that failed while it carried the payment: the payment can
-/// have taken effect, so the caller reads the request before it pays again. A failure before any
-/// payment has no typed code.
+/// The catalogue code of a seller call that failed while it carried the payment proof. The proof
+/// was on the attempt; whether the seller received it is not known, and a proof that a seller
+/// settles can still move funds, so the caller reads the request before it pays again. A failure
+/// of a call without a proof has no typed code.
 pub const SELLER_FAILED_AFTER_PAYMENT: &str = "seller_failed_after_payment";
 /// A seller error with [`SELLER_FAILED`].
 pub fn seller_failed(message: impl Into<String>) -> Error {
@@ -241,10 +242,10 @@ pub fn send(request: &SellerRequest, proof: Option<&Proof>) -> Result<SellerResp
                 ErrorKind::Configuration => "The seller URL cannot be requested.",
                 _ => "The seller's reply could not be read.",
             };
-            // The call that carried the payment can have reached the seller before it failed.
+            // The proof was on this attempt. Whether it reached the seller is not known.
             if proof.is_some() {
                 let mut failed = seller_failed(format!(
-                    "{cause} This call carried the payment: read the status of the request ID before you pay again."
+                    "{cause} This call carried the payment proof: read the status of the request ID before you pay again."
                 ));
                 failed.api_code = Some(SELLER_FAILED_AFTER_PAYMENT.into());
                 failed
@@ -395,7 +396,7 @@ mod tests {
         );
         assert_eq!(
             paid.message,
-            "The seller could not be reached. This call carried the payment: read the status of the request ID before you pay again."
+            "The seller could not be reached. This call carried the payment proof: read the status of the request ID before you pay again."
         );
         assert!(crate::errors::entry("seller_failed_after_payment").is_some());
     }

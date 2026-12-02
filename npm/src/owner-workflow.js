@@ -9,7 +9,7 @@ import KINDS from './wallet-kinds.js';
 
 /** Typed codes of a refused `native/owner/submit`. The reply body is `{error, code, details}`. */
 export const OWNER_TRANSACTION_EXPIRED = 'owner_transaction_expired';
-/** A signed step passed its time limit and the network could not tell whether it applied: resume checks it again. */
+/** The service called a signed step expired, and the network did not confirm whether it applied: resume checks it again. */
 export const OWNER_TRANSACTION_UNCONFIRMED = 'owner_transaction_unconfirmed';
 export const OWNER_TRANSACTION_PENDING = 'owner_transaction_pending';
 export const OWNER_TRANSACTION_SETTLED = 'owner_transaction_settled';
@@ -78,7 +78,7 @@ export function ownerArchiveKey(key, hash) {
 }
 
 const unverified = () => new OwnerFlowError('The network record of the signed step could not be checked. It stays saved; resume to check it again.', null, true);
-const unchecked = () => new OwnerFlowError('The expired signed step could not be checked on the network. It stays saved; resume to check it again.', OWNER_TRANSACTION_UNCONFIRMED, true);
+const unchecked = () => new OwnerFlowError('The network did not confirm whether the signed step applied. It stays saved; resume to check it again.', OWNER_TRANSACTION_UNCONFIRMED, true);
 
 /**
  * The ledger in which the network holds this transaction as successful. The service's word alone never clears a signed
