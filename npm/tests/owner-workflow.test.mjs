@@ -761,7 +761,8 @@ test('a deployment signs the approval only of the reviewed policy for the new wa
 test('a refused approval after a setup that funded the wallet claims nothing about what was signed or sent', async () => {
   const claim = CLAIM;
   for (const [name, {owners, sign, message, policy = reviewed()}, expected] of [
-    ['another account signs', {sign: ownerSigns([], 'STRANGER')}, /^Your wallet signed with another account than the owner\. Sign with the owner account\.$/],
+    // The diagnosis of a signature that does not verify for the owner is TASK-1252's: this test fixes no wording of it.
+    ['a signature that is not the owner\'s', {sign: ownerSigns([], 'STRANGER')}, /owner account/],
     ['the owner cannot be read', {owners: new Map(), sign: ownerSigns([])}, /^The owner of the wallet account could not be read from the network\. Resume to read it again\.$/],
     ['another policy', {sign: ownerSigns([]), message: approvalMessage({wallet: 'WALLET-1', source: 'other'})}, /^The approval differs from the policy that you reviewed or from its wallet account\.$/],
     ['nothing reviewed', {sign: ownerSigns([]), policy: null}, /^The policy that you reviewed is missing\.$/],
@@ -789,9 +790,12 @@ test('a refused approval after a setup that funded the wallet claims nothing abo
   assert.equal(error.message, 'This network signs no policy approval.');
 });
 
-test('no error text of the owner workflow claims what was or was not signed, sent or saved', async () => {
+test('no code line of the owner workflow holds a past claim of nothing signed, sent or saved', async () => {
   const text = await readFile(new URL('../src/owner-workflow.js', import.meta.url), 'utf8');
-  assert.deepEqual(text.split('\n').filter(line => line.includes('OwnerFlowError(') && CLAIM.test(line)), []);
+  // Every line that is no comment: an error text, and a text that a caller passes to a helper on its own line.
+  const code = text.split('\n').filter(line => !/^\s*(\/\/|\/\*|\*)/.test(line));
+  assert.ok(code.length > 300);
+  assert.deepEqual(code.filter(line => CLAIM.test(line)), []);
   // The pattern finds the claims that the workflow made.
   for (const made of ['Nothing was sent; sign with the owner account.', 'It stays saved; nothing was signed.', 'The approval was not sent', 'No transaction was sent.', 'This step signed nothing'])
     assert.match(made, CLAIM, made);
