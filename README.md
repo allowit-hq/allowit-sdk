@@ -71,8 +71,9 @@ state back; `Verification::matches` is true only when every comparison matches. 
 with the code `update_unavailable` for a wallet kind without owner-signed updates.
 
 `owner::wallet_step` runs one owner step on an installed wallet without the server: the rail of the network
-builds it from the owner's document and RPC endpoint, the owner's key signs it, and the rail sends it to the
-network. The SDK checks the context against the caller's own server authority and asks the server nothing, so
+builds it from the owner's document and RPC endpoint and states each transaction to the request's `confirm`
+function in its own words (the wallet, the keys and the amount); then the owner's key signs it, and the rail
+sends it to the network. An error from `confirm` signs nothing. The SDK checks the context against the caller's own server authority and asks the server nothing, so
 the step works while the server does not answer. It is resume-safe under its request ID, and a step whose result
 the ledger already shows signs nothing. A rail without such steps refuses with Core's `unsupported` error.
 

@@ -925,6 +925,7 @@ fn an_owner_step_without_the_server_is_refused_before_the_store_for_an_invalid_d
                         action,
                         request_id: "invalid-doc-003",
                         fee_limit: "100000",
+                        confirm: &|statement| panic!("{}: asked the owner: {statement}", rail.id()),
                     };
                     assert!(owner::wallet_step(cx, step).is_err(), "{}", rail.id());
                 }

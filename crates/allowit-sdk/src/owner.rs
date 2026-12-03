@@ -157,10 +157,11 @@ pub fn update_params(cx: &Context<'_>, request: UpdateParams<'_>) -> Result<serd
 }
 /// One owner step on an installed wallet without the server: pause, resume, a return of funds
 /// or the close of the wallet. The rail of the network builds the step from the owner's
-/// document and the RPC endpoint of `cx`, the owner's key signs it, and the rail sends it to
-/// the network. The context's server authority is checked against the document as for every
-/// owner command, from the caller's own configuration: no request reaches the server, so the
-/// step works while the server does not answer. It is resume-safe under its request ID.
+/// document and the RPC endpoint of `cx`, states each transaction to the request's `confirm`
+/// function, the owner's key signs it, and the rail sends it to the network. The context's
+/// server authority is checked against the document as for every owner command, from the
+/// caller's own configuration: no request reaches the server, so the step works while the
+/// server does not answer. It is resume-safe under its request ID.
 pub fn wallet_step(cx: &Context<'_>, request: WalletStep<'_>) -> Result<serde_json::Value> {
     cx.check()?;
     let store = || owner_store(cx.root, cx.network);
