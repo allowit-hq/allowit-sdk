@@ -873,9 +873,9 @@ impl Runtime {
     ///
     /// The answer is the step's state after the pass with the rail's notices. An error leaves
     /// the step as the journal holds it, and the caller asks again later. One error is final:
-    /// `OWNER_TRANSACTION_EXPIRED` comes only for a step that the journal never held as possibly
-    /// sent, and the caller drops that step. A rail without a pass refuses with Core's
-    /// "unsupported" and touches no journal.
+    /// `OWNER_TRANSACTION_EXPIRED` comes only for a step at its send cutoff of which nothing can
+    /// be pending (it never left, or the network refused each send of it), and the caller drops
+    /// that step. A rail without a pass refuses with Core's "unsupported" and touches no journal.
     pub fn run_owner_step(
         &self,
         journal: &mut dyn OwnerStepJournal,
