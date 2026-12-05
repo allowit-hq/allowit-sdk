@@ -1212,10 +1212,14 @@ impl Runtime {
         self.provider
             .owner_step_lapsed(&native::OwnerSigned(p.0.clone()), since)
     }
-    /// Whether the wallet of the installation is closed: a wallet kind that closes is gone from
-    /// its network.
-    pub fn wallet_closed(&self, i: &Installation) -> Result<bool> {
-        self.provider.wallet_closed(&i.0)
+    /// The height at which one read of the rail shows the wallet of the installation closed: a
+    /// wallet kind that closes is gone from its network. `since` is the height of what the caller
+    /// last knows of the wallet: the height of the receipt that installed it, of the caller's last
+    /// read of it, or of the receipt of its close step. `None` for a wallet that the read shows
+    /// present at a height at or after `since`. A read of an earlier height decides nothing: it
+    /// is an error, and the wallet stays as the caller held it.
+    pub fn wallet_closed(&self, i: &Installation, since: u64) -> Result<Option<u64>> {
+        self.provider.wallet_closed(&i.0, since)
     }
     /// The owner step that closes the wallet of the installation, for a wallet kind that closes.
     pub fn prepare_close(&self, i: &Installation, fee: u64, now: u64) -> Result<OwnerPacket> {
@@ -1358,7 +1362,7 @@ mod code_transactions {
         owner_checked_on: Vec<Option<String>>,
         /// What each lapse proof, closed-wallet read and close preparation carried.
         owner_lapse_since: Vec<u64>,
-        owner_closed_wallets: Vec<String>,
+        owner_closed_wallets: Vec<(String, u64)>,
         owner_closes: Vec<(String, u64, u64)>,
     }
     struct Packets;
@@ -1791,12 +1795,13 @@ mod code_transactions {
             // A step that the network holds did not lapse.
             Ok(!chain.owner_held)
         }
-        fn wallet_closed(&self, i: &native::Installation) -> Result<bool> {
+        /// The wallet is absent at the height that the caller gave, plus one.
+        fn wallet_closed(&self, i: &native::Installation, since: u64) -> Result<Option<u64>> {
             let mut chain = self.0.lock().unwrap();
             chain
                 .owner_closed_wallets
-                .push(i.description.wallet.clone());
-            Ok(true)
+                .push((i.description.wallet.clone(), since));
+            Ok(Some(since + 1))
         }
         fn prepare_close(
             &self,
@@ -3400,7 +3405,7 @@ mod code_transactions {
         assert!(!runtime.owner_step_lapsed(&step, 41).unwrap());
         chain.lock().unwrap().owner_held = false;
         assert!(runtime.owner_step_lapsed(&step, 42).unwrap());
-        assert!(runtime.wallet_closed(&wallet).unwrap());
+        assert_eq!(runtime.wallet_closed(&wallet, 77).unwrap(), Some(78));
         let close = runtime.prepare_close(&wallet, 55, 66).unwrap();
         assert_eq!(close.0.document().get(), r#"{"close":1}"#);
         let info = step.info().unwrap();
@@ -3418,7 +3423,7 @@ mod code_transactions {
         assert_eq!(seen.owner_checked_on, [wallet.clone(), wallet, None]);
         assert_eq!(seen.owner_sent_at, [8]);
         assert_eq!(seen.owner_lapse_since, [41, 42]);
-        assert_eq!(seen.owner_closed_wallets, ["wallet"]);
+        assert_eq!(seen.owner_closed_wallets, [("wallet".to_owned(), 77)]);
         assert_eq!(seen.owner_closes, [("wallet".to_owned(), 55, 66)]);
     }
     /// `settle_receipt` and `expense` pass each of the caller's inputs to the rail, in its own
