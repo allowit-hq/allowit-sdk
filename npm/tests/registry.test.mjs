@@ -58,6 +58,13 @@ test('rails keep the stated registration order, which decides the first network'
 for (const rail of sdk.rails()) {
   const {network, skips, fixtures} = rail.test;
 
+  test(`${rail.id}: the rail states whether its owner-sign element compares a step with the owner's intent`, () => {
+    // A host offers the owner steps of a rail only with this statement, so it is `true` or absent, and a rail that
+    // states it supplies the element.
+    assert.ok(rail.ownerSignComparesIntent === true || rail.ownerSignComparesIntent === undefined);
+    if (rail.ownerSignComparesIntent) assert.equal(typeof rail.elements['owner-sign'], 'string');
+  });
+
   test(`${rail.id}: identity and networks`, () => {
     assert.match(rail.id, /^[a-z][a-z0-9]*$/);
     assert.ok(rail.networks.length > 0);
