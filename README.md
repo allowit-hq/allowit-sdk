@@ -59,6 +59,7 @@ are listed in the [Core README](https://github.com/allowit-hq/allowit-core/blob/
 | Change the params of a draft | `owner::edit_params(cx, EditParams)`, `owner::revise(cx, Revise)` | the `micro/params` and `micro/revise` owner routes |
 | Change the params of an active wallet | `owner::update_params(cx, UpdateParams)`; server: `Runtime::prepare_params_update`, `Configuration::with_params` | `updateParams(network, input)` |
 | Verify an installation on the ledger | `owner::verify(cx, document)` returns `Verification { matches, comparisons, state }` | |
+| Pause, resume, return the funds of or close a wallet without the server | `owner::wallet_step(cx, WalletStep)` | |
 | Host and native placements | `owner::paired_export(network, document)` returns `PairedExport { host, native }` | |
 
 An owner changes installed params on an active wallet with one signature. The server prepares the owner step
@@ -68,6 +69,13 @@ their request ID or journal key. `owner::verify` compares the owner's document w
 state back; `Verification::matches` is true only when every comparison matches. A rail without a call declares
 `Feature::EditParams`, `UpdateParams`, `Verify` or `PairedExport` skipped, and the server refuses `updateParams`
 with the code `update_unavailable` for a wallet kind without owner-signed updates.
+
+`owner::wallet_step` runs one owner step on an installed wallet without the server: the rail of the network
+builds it from the owner's document and RPC endpoint and states each transaction to the request's `confirm`
+function in its own words (the wallet, the keys and the amount); then the owner's key signs it, and the rail
+sends it to the network. An error from `confirm` signs nothing. The SDK checks the context against the caller's own server authority and asks the server nothing, so
+the step works while the server does not answer. It is resume-safe under its request ID, and a step whose result
+the ledger already shows signs nothing. A rail without such steps refuses with Core's `unsupported` error.
 
 The npm owner workflows, `installAndFund` and `updateParams`, live in
 [`npm/src/owner-workflow.js`](npm/src/owner-workflow.js). They hold the journal of signed steps, the recovery of a step

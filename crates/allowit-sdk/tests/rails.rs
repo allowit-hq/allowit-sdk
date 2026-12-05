@@ -904,6 +904,41 @@ fn an_invalid_document_stops_a_params_update_before_the_store_opens() {
     });
 }
 
+/// TASK-1157: an owner step without the server reaches the rail of the network. A rail refuses
+/// a document that is no installation before it opens the owner's store or signs anything, and
+/// a rail without such steps refuses every one: no rail asks the server, whose sign-in would
+/// read the clock.
+#[test]
+fn an_owner_step_without_the_server_is_refused_before_the_store_for_an_invalid_document() {
+    for rail in allowit_sdk::plugins::rails() {
+        with_owner_context(rail.test_support().network, |cx, root| {
+            for action in [
+                owner::WalletStepAction::Pause,
+                owner::WalletStepAction::Resume,
+                owner::WalletStepAction::Withdraw { amount: None },
+                owner::WalletStepAction::Withdraw { amount: Some("1") },
+                owner::WalletStepAction::Close,
+            ] {
+                for document in [b"{}".as_slice(), b"not json"] {
+                    let step = owner::WalletStep {
+                        document,
+                        action,
+                        request_id: "invalid-doc-003",
+                        fee_limit: "100000",
+                        confirm: &|statement| panic!("{}: asked the owner: {statement}", rail.id()),
+                    };
+                    assert!(owner::wallet_step(cx, step).is_err(), "{}", rail.id());
+                }
+            }
+            assert!(
+                !root.exists(),
+                "{}: no store before a valid document",
+                rail.id()
+            );
+        });
+    }
+}
+
 #[test]
 fn an_invalid_document_is_not_verified_and_an_invalid_draft_is_not_edited() {
     testkit::each(Feature::Verify, |rail, _| {
