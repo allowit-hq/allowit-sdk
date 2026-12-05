@@ -13,7 +13,7 @@ repository = "https://github.com/allowit-hq/allowit-sdk"
 [workspace.dependencies]
 allowit-core = { git = "https://github.com/allowit-hq/allowit-core.git", rev = "93933d94e58cdd7bc75db6d23d26da6ec4ac97df", default-features = false }
 allowit-solana = { git = "https://github.com/allowit-hq/allowit-contracts-solana.git", rev = "452559e02b055a1aa9aeefa1f74e1d11081db8fd" }
-allowit-stellar = { git = "https://github.com/allowit-hq/allowit-contracts-stellar.git", rev = "151c7f31f0bf75a7cb26a5f2e49e00aa0c808877" }
+allowit-stellar = { git = "https://github.com/allowit-hq/allowit-contracts-stellar.git", rev = "f2ebf2e28ce2d60d4db61e6fddd05988c84961f4" }
 
 # Every Allowit workspace uses this profile block, so a shared target directory
 # builds each shared crate once. Release builds keep overflow checks, which the
