@@ -18,7 +18,7 @@
   "dependencies": {
     "@allowit/core": "github:allowit-hq/allowit-core#8f81d5df28cd530fa55a1b9ff312a33ae19db748",
     "@allowit/solana": "github:allowit-hq/allowit-contracts-solana#452559e02b055a1aa9aeefa1f74e1d11081db8fd&path:/npm/solana",
-    "@allowit/stellar": "github:allowit-hq/allowit-contracts-stellar#95ac7694e1d91b834bb7d9c7af4216fd377cc35c&path:/npm/stellar"
+    "@allowit/stellar": "github:allowit-hq/allowit-contracts-stellar#6216ef40c4658e69ca4eec662877a76ca411dfe3&path:/npm/stellar"
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs"
