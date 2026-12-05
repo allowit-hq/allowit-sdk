@@ -64,7 +64,7 @@ dependencies = [
 [[package]]
 name = "allowit-stellar"
 version = "0.4.0"
-source = "git+https://github.com/allowit-hq/allowit-contracts-stellar.git?rev=6216ef40c4658e69ca4eec662877a76ca411dfe3#6216ef40c4658e69ca4eec662877a76ca411dfe3"
+source = "git+https://github.com/allowit-hq/allowit-contracts-stellar.git?rev=151c7f31f0bf75a7cb26a5f2e49e00aa0c808877#151c7f31f0bf75a7cb26a5f2e49e00aa0c808877"
 dependencies = [
  "allowit-core",
  "base64 0.22.1",
