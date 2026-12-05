@@ -1212,12 +1212,14 @@ impl Runtime {
         self.provider
             .owner_step_lapsed(&native::OwnerSigned(p.0.clone()), since)
     }
-    /// The height at which one read of the rail shows the wallet of the installation closed: a
-    /// wallet kind that closes is gone from its network. `since` is the height of what the caller
-    /// last knows of the wallet: the height of the receipt that installed it, of the caller's last
-    /// read of it, or of the receipt of its close step. `None` for a wallet that the read shows
-    /// present at a height at or after `since`. A read of an earlier height decides nothing: it
-    /// is an error, and the wallet stays as the caller held it.
+    /// Whether one read of the rail shows the wallet of the installation closed: a wallet kind
+    /// that closes is gone from its network. `since` is the height of what the caller last knows
+    /// of the wallet: the height of the receipt that installed it, of the caller's last read of
+    /// it, or of the receipt of its close step. `Some(height)` for a wallet that the read shows
+    /// absent: the height by which the rail dates that read, at or after `since`. `None` for a
+    /// wallet that the read shows present, and for a wallet kind that never closes, which the
+    /// rail does not read. A read that the rail dates before `since` decides nothing: it is an
+    /// error, and the wallet stays as the caller held it.
     pub fn wallet_closed(&self, i: &Installation, since: u64) -> Result<Option<u64>> {
         self.provider.wallet_closed(&i.0, since)
     }
