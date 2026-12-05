@@ -146,6 +146,56 @@ test('a lost send that expired and never applied is archived, and the owner sign
   assert.deepEqual(asked, [[hash(9), lost.signedPayload]]);
 });
 
+test('a step that the service ended without a result is settled by the network, as an expired step is', async () => {
+  // The service ended the step: it can no longer apply, and the service did not read whether it applied. The service's
+  // word clears nothing. The rail reads the record of the saved signed bytes.
+  const ended = action => {
+    const lost = {step: savedStep(action, 9), signedPayload: `signed-${action}-9`, policyId, agent, amount};
+    const refuse = () => { throw refusal('owner_transaction_ended', {policyId, action, transactionHash: hash(9)}); };
+    return {lost, refuse};
+  };
+  // The network shows that the funding applied: it is done and never funded again.
+  {
+    const {lost, refuse} = ended('fund');
+    const signed = [], journal = journalOf({[key]: JSON.stringify(lost)});
+    const {ask, state, calls} = service({submit: refuse});
+    state.installed = true;
+    const result = await installAndFund({ask, sign: signer(signed), journal, key, policyId, agent, amount, onStep() {}}, chainOf({expired: async () => ({ledger: 77})}));
+    assert.deepEqual(signed, []);
+    assert.deepEqual(result.receipts, [{policyId, action: 'fund', status: 'confirmed', transactionHash: hash(9), ledger: 77}]);
+    assert.equal(calls.some(([path]) => path === 'native/owner/prepare'), false);
+  }
+  // The network proves that the creation never applied: its bytes are archived, and the owner signs a new one.
+  {
+    const {lost, refuse} = ended('create_wallet');
+    const signed = [], journal = journalOf({[key]: JSON.stringify(lost)});
+    const {ask} = service({submit: body => body.payload === lost.signedPayload ? refuse() : confirmed(body)});
+    await installAndFund({ask, sign: signer(signed), journal, key, policyId, agent, amount, onStep() {}}, chainOf({expired: async () => null}));
+    assert.deepEqual(signed, ['create_wallet']);
+    assert.deepEqual(JSON.parse(journal.get(ownerArchiveKey(key, hash(9)))), {step: lost.step, signedPayload: lost.signedPayload});
+  }
+  // The network proves neither: the step stays saved, nothing is signed, and the error says to resume.
+  {
+    const {lost, refuse} = ended('fund');
+    const signed = [], journal = journalOf({[key]: JSON.stringify(lost)});
+    const {ask} = service({submit: refuse});
+    await assert.rejects(installAndFund({ask, sign: signer(signed), journal, key, policyId, agent, amount, onStep() {}}, chainOf({expired: async () => { throw new Error('unchecked'); }})),
+      error => error instanceof OwnerFlowError && error.code === 'owner_transaction_unconfirmed' && error.retry === true);
+    assert.deepEqual(signed, []);
+    assert.deepEqual(JSON.parse(journal.get(key)), lost);
+    assert.equal(journal.get(`${key}:funded`), null);
+  }
+  // An end that names another transaction settles nothing.
+  {
+    const {lost} = ended('fund');
+    const signed = [], journal = journalOf({[key]: JSON.stringify(lost)});
+    const {ask} = service({submit: () => { throw refusal('owner_transaction_ended', {policyId, action: 'fund', transactionHash: hash(6)}); }});
+    await assert.rejects(installAndFund({ask, sign: signer(signed), journal, key, policyId, agent, amount, onStep() {}}),
+      error => error instanceof OwnerFlowError && error.code === 'owner_transaction_ended' && error.retry === false);
+    assert.deepEqual(JSON.parse(journal.get(key)), lost);
+  }
+});
+
 test('an expired funding that the network shows applied is done and is never funded again', async () => {
   const {lost, refuse} = expiredStep('fund');
   const signed = [], journal = journalOf({[key]: JSON.stringify(lost)});

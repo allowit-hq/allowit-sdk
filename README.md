@@ -83,7 +83,9 @@ whose result is unknown, one run per journal key, and the typed errors (`OwnerFl
 rail supplies only `ownerChain`, which implements Core's `OwnerChain` contract from `@allowit/core`: the network's record of a transaction, the record of an expired signed step, the
 steps of a keypair wallet's setup (build, read and send its transaction) and the check of the owner's approval
 signature. The SDK keeps each signed step and setup in the host's journal and replaces one only when the rail proves
-that it can never apply.
+that it can never apply. That also holds for a step that the service ended without a result
+(`owner_transaction_ended`: the step can no longer apply, and the service did not read whether it applied): the
+service's word clears nothing, and the rail's record of the signed bytes decides, as for an expired step.
 `installAndFund` takes the wallet kind that the owner reviewed (`walletKind`). That kind, never the service's reply,
 decides whether the owner sets up a wallet account and whether a creation needs the owner's build, and a deployment
 reply that names another kind is refused before anything is signed.
