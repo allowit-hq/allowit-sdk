@@ -11,11 +11,6 @@ import KINDS from './wallet-kinds.js';
 export const OWNER_TRANSACTION_EXPIRED = 'owner_transaction_expired';
 /** The service called a signed step expired, and the network did not confirm whether it applied: resume checks it again. */
 export const OWNER_TRANSACTION_UNCONFIRMED = 'owner_transaction_unconfirmed';
-/**
- * The service ended a signed step without a result: the step can no longer apply, and the service did not read whether
- * it applied. `details.transactionHash` names it. The network decides what the step did, as for an expired step.
- */
-export const OWNER_TRANSACTION_ENDED = 'owner_transaction_ended';
 export const OWNER_TRANSACTION_PENDING = 'owner_transaction_pending';
 export const OWNER_TRANSACTION_SETTLED = 'owner_transaction_settled';
 /** The transaction is in a ledger and failed. `details.ledger` names that ledger. */
@@ -367,10 +362,9 @@ async function exclusive(key, work) {
  * saved step is settled first:
  * - confirmed, or `owner_transaction_settled` for the same hash: the step is done once the network holds that successful
  *   transaction. Until then it stays saved and the error has `retry` set;
- * - `owner_transaction_expired`, or `owner_transaction_ended` (the step can no longer apply, and the service did not
- *   read its result): the network decides. When the transaction applied before its time bound, the step is done. When
- *   the network proves that it never applied, its signed bytes move to the archive key and the owner signs a new step.
- *   When the network proves neither, or cannot be read, the step stays saved and the error has `retry` set;
+ * - `owner_transaction_expired`: the network decides. When the transaction applied before its time bound, the step is
+ *   done. When the network proves that it never applied, its signed bytes move to the archive key and the owner signs a
+ *   new step. When the network cannot be read, the step stays saved and the error has `retry` set;
  * - `owner_transaction_failed`: when the network holds that failed transaction, its signed bytes move to the archive key
  *   and the owner signs a new step;
  * - `owner_transaction_pending` or `network_unavailable`: the step stays saved and the error has `retry` set.
@@ -408,9 +402,7 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
         done(step, {policyId, action: step.action, status: 'confirmed', transactionHash: step.hash, ledger}, current);
         return true;
       }
-      // The service's word alone clears no signed step: for an expired step and for one that ended without a result
-      // the rail reads what the network holds of the signed bytes.
-      if ((code === OWNER_TRANSACTION_EXPIRED || code === OWNER_TRANSACTION_ENDED) && same) {
+      if (code === OWNER_TRANSACTION_EXPIRED && same) {
         if (step.expiresAt >= Math.floor(Date.now() / 1000)) throw unchecked();
         const record = await chain.expiredRecord(network, step.hash, signedPayload).catch(() => {throw unchecked();});
         if (record) {

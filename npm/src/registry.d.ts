@@ -220,7 +220,6 @@ export interface UpdateParamsInput {
 /** Typed codes of the owner workflow. `OwnerFlowFailure.code` holds one, another server code or null. */
 export type OwnerFlowCode =
   | 'owner_transaction_expired'
-  | 'owner_transaction_ended'
   | 'owner_transaction_pending'
   | 'owner_transaction_settled'
   | 'owner_transaction_failed'
@@ -372,7 +371,6 @@ export class OwnerFlowError extends Error implements OwnerFlowFailure {
 /** The journal key that keeps the signed bytes of an expired step after the journal drops it. */
 export function ownerArchiveKey(key: string, hash: string): string;
 export const OWNER_TRANSACTION_EXPIRED: 'owner_transaction_expired';
-export const OWNER_TRANSACTION_ENDED: 'owner_transaction_ended';
 export const OWNER_TRANSACTION_PENDING: 'owner_transaction_pending';
 export const OWNER_TRANSACTION_SETTLED: 'owner_transaction_settled';
 export const OWNER_TRANSACTION_FAILED: 'owner_transaction_failed';

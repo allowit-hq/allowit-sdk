@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@allowit/core':
-        specifier: github:allowit-hq/allowit-core#7a123caa29149928d8aa2cad23608629692c7a4b
-        version: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/7a123caa29149928d8aa2cad23608629692c7a4b
+        specifier: github:allowit-hq/allowit-core#8f81d5df28cd530fa55a1b9ff312a33ae19db748
+        version: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/8f81d5df28cd530fa55a1b9ff312a33ae19db748
       '@allowit/solana':
         specifier: github:allowit-hq/allowit-contracts-solana#160943e6b7c1d19a84aba04e42187e3f21adb5d4&path:/npm/solana
         version: https://codeload.github.com/allowit-hq/allowit-contracts-solana/tar.gz/160943e6b7c1d19a84aba04e42187e3f21adb5d4#path:/npm/solana
@@ -185,10 +185,6 @@ packages:
   '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/463c244aec5111c36d0cb09db6de312c6bd737f4':
     resolution: {gitHosted: true, integrity: sha512-IRkF24silztrv+AnYFwlTma8rM+tMKu26f2EAOb5jZPn1Iqg0WQUwxy/1MzbmBoeltcxrT9pfqyQA6Cx3X/G6A==, tarball: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/463c244aec5111c36d0cb09db6de312c6bd737f4}
     version: 0.15.5
-
-  '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/7a123caa29149928d8aa2cad23608629692c7a4b':
-    resolution: {gitHosted: true, integrity: sha512-gmCKGqh5iZNh8Igqt1MAMy9CriWfHSseODEl2xj60A5DuDbX8xjN165HiujIT+pjdubO8i/4WOYJBiPGXYuO+A==, tarball: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/7a123caa29149928d8aa2cad23608629692c7a4b}
-    version: 0.22.0
 
   '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/8f81d5df28cd530fa55a1b9ff312a33ae19db748':
     resolution: {gitHosted: true, integrity: sha512-3f9Kt7RXG740UEu1p8W5wFbMhyxND6CIX5OjfZrhgOCv9cGXQ1LoGZSjRe8Kl/2grT9b4FqAA7/4JoOe2SMq7A==, tarball: https://codeload.github.com/allowit-hq/allowit-core/tar.gz/8f81d5df28cd530fa55a1b9ff312a33ae19db748}
@@ -407,8 +403,6 @@ packages:
 snapshots:
 
   '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/463c244aec5111c36d0cb09db6de312c6bd737f4': {}
-
-  '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/7a123caa29149928d8aa2cad23608629692c7a4b': {}
 
   '@allowit/core@https://codeload.github.com/allowit-hq/allowit-core/tar.gz/8f81d5df28cd530fa55a1b9ff312a33ae19db748': {}
 

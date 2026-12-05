@@ -5,9 +5,10 @@ use allowit_core::vendor::runtime as native;
 pub use native::{
     Accounting, Action, Debit, Evaluator, Expense, ExpenseBound, FeeCeiling, Lifetime,
     OWNER_TRANSACTION_EXPIRED, OperationOutcome, OwnerAction, OwnerInfo, OwnerSignedInfo,
-    OwnerStepJournal, PacketInfo, ParamsUpdate, PolicyInstallation, Poll, Problem, ReceiptInfo,
-    Resources, STALE_OWNER_OBSERVATION, SendingAccounts, Settlement, Signature, Signer, Snapshot,
-    Status, Terms, Tier, Transport, Usage, Validity, WALLET_EXPIRES_SOON, Warning,
+    OwnerStepJournal, OwnerStepPass, OwnerStepState, PacketInfo, ParamsUpdate, PolicyInstallation,
+    Poll, Problem, ReceiptInfo, Resources, STALE_OWNER_OBSERVATION, SendingAccounts, Settlement,
+    Signature, Signer, Snapshot, Status, Terms, Tier, Transport, Usage, Validity,
+    WALLET_EXPIRES_SOON, Warning,
 };
 pub(crate) use native::{Kind, Packet};
 use serde::{Deserialize, Serialize};
@@ -247,30 +248,12 @@ pub trait OperationStore {
     fn load(&self, id: [u8; 32]) -> Result<Option<(Signed, Status)>>;
     fn record(&mut self, id: [u8; 32], signed: &Signed, status: Status) -> Result<()>;
 }
-/// The state of an owner-signed step after one pass of its rail ([`Runtime::run_owner_step`]):
-/// Core's `OwnerStepState`, with the receipt as this crate carries it.
-#[derive(Clone, Debug)]
-pub enum OwnerStepState {
-    /// The network holds the step's receipt, of either outcome: the step ended.
-    Settled(Receipt),
-    /// The step possibly left and has no receipt. The caller asks again.
-    Pending,
-    /// The step did not leave, and nothing of it is pending. A later pass sends it while its
-    /// send cutoff allows.
-    NotSent,
-    /// The rail proved that the step never applied and can no longer apply: the caller drops it.
-    Lapsed,
-    /// The step can no longer apply, and its result was not read. The caller ends the step with
-    /// these words and keeps its record; a later pass that reads its receipt answers
-    /// [`OwnerStepState::Settled`].
-    Ended,
-}
-/// The answer of one pass of an owner-signed step: its state, and the rail's notices.
-#[derive(Clone, Debug)]
-pub struct OwnerStepPass {
-    pub state: OwnerStepState,
-    /// The rail's notices of this pass, unchanged; empty for none. They refuse nothing.
-    pub warnings: Vec<Warning>,
+/// The receipt of a step, as a rail gave it in the state of a pass
+/// ([`OwnerStepState::Settled`]), in this crate's carrier.
+impl From<native::Receipt> for Receipt {
+    fn from(receipt: native::Receipt) -> Self {
+        Self(receipt.0)
+    }
 }
 pub struct ObservedAuthorization {
     pub signed: Signed,
@@ -871,11 +854,13 @@ impl Runtime {
     /// as a creation. `now` is the caller's clock in Unix seconds. The caller owns the store
     /// behind `journal`, keeps each step's record apart, and lets one pass at a time run a step.
     ///
-    /// The answer is the step's state after the pass with the rail's notices. An error leaves
-    /// the step as the journal holds it, and the caller asks again later. One error is final:
-    /// `OWNER_TRANSACTION_EXPIRED` comes only for a step at its send cutoff of which nothing can
-    /// be pending (it never left, or the network refused each send of it), and the caller drops
-    /// that step. A rail without a pass refuses with Core's "unsupported" and touches no journal.
+    /// The answer is the rail's own: Core's `OwnerStepPass`, the step's state after the pass
+    /// with the rail's notices. The receipt of a settled step converts to this crate's
+    /// [`Receipt`] (`From`). An error leaves the step as the journal holds it, and the caller
+    /// asks again later. One error is final: `OWNER_TRANSACTION_EXPIRED` comes only for a step
+    /// at its send cutoff of which nothing can be pending (it never left, or the network
+    /// refused each send of it), and the caller drops that step. A rail without a pass refuses
+    /// with Core's "unsupported" and touches no journal.
     pub fn run_owner_step(
         &self,
         journal: &mut dyn OwnerStepJournal,
@@ -883,24 +868,12 @@ impl Runtime {
         on: Option<&Installation>,
         now: u64,
     ) -> Result<OwnerStepPass> {
-        let pass = self.provider.run_owner_step(
+        self.provider.run_owner_step(
             journal,
             &native::OwnerSigned(p.0.clone()),
             on.map(|i| &i.0),
             now,
-        )?;
-        Ok(OwnerStepPass {
-            state: match pass.state {
-                native::OwnerStepState::Settled(receipt) => {
-                    OwnerStepState::Settled(Receipt(receipt.0))
-                }
-                native::OwnerStepState::Pending => OwnerStepState::Pending,
-                native::OwnerStepState::NotSent => OwnerStepState::NotSent,
-                native::OwnerStepState::Lapsed => OwnerStepState::Lapsed,
-                native::OwnerStepState::Ended => OwnerStepState::Ended,
-            },
-            warnings: pass.warnings,
-        })
+        )
     }
     /// The rail's notices about the installed wallet now, unchanged ([`Warning`]): none for a
     /// wallet with no risk that the rail reads. A notice refuses nothing. A read that fails is
@@ -2285,8 +2258,12 @@ mod code_transactions {
                 OwnerStepState::Lapsed => "lapsed",
                 OwnerStepState::Ended => "ended",
                 OwnerStepState::Settled(receipt) => {
-                    // The rail's own receipt, not one that the SDK looked up.
-                    assert_eq!(receipt.bytes(), br#"{"status":"failed"}"#);
+                    // The rail's own receipt, not one that the SDK looked up, in this crate's
+                    // carrier.
+                    assert_eq!(
+                        Receipt::from(receipt.clone()).bytes(),
+                        br#"{"status":"failed"}"#
+                    );
                     "settled"
                 }
             };
