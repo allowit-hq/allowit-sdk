@@ -44,9 +44,12 @@ const installAndFund = (input, chain = chainOf()) => {
     const reply = await input.ask(path, body);
     return path === 'native/deploy/prepare' && reply && typeof reply === 'object' && !('walletKind' in reply) ? {...reply, walletKind} : reply;
   };
-  return install(chain, {network, historyPauseMs: 0, ...input, walletKind, ask});
+  // The signed-in owner and the reviewed policy are inputs of every run: the workflow builds the intent of each
+  // transaction step from them. A test that names its own keeps them.
+  return install(chain, {network, historyPauseMs: 0, owner: OWNER, reviewed: {source: 's', params: {}}, ...input, walletKind, ask});
 };
-const updateParams = (input, chain = chainOf()) => update(chain, {network, historyPauseMs: 0, ...input});
+const updateParams = (input, chain = chainOf()) => update(chain, {network, historyPauseMs: 0, owner: OWNER, walletKind: 'standard',
+  installed: {wallet: 'CWALLET', source: 's', rules: [], params: {}}, ...input});
 
 /** A service that installs after one `create_wallet` step, which funds the wallet. It prepares a `fund` step when asked. */
 function service({submit}) {
@@ -729,7 +732,8 @@ test('a deployment signs the approval only of the reviewed policy for the new wa
     const {chain} = keypairRail(), signed = [];
     const {ask} = keypairService({message});
     await assert.rejects(installAndFund({ask, sign: ownerSigns(signed), journal: journalOf(), key: 'flow', policyId, agent, amount, reviewed: policy, walletKind: 'native', onStep() {}}, chain), expected, name);
-    assert.deepEqual(signed, ['set_up_wallet'], name);
+    // Without the reviewed policy no step can be compared with it: not even the setup is signed.
+    assert.deepEqual(signed, policy ? ['set_up_wallet'] : [], name);
   }
   // Rules that the host does not state are left to the service.
   const {chain} = keypairRail(), signed = [];
@@ -766,7 +770,6 @@ test('a refused approval after a setup that funded the wallet claims nothing abo
     ['a signature that is not the owner\'s', {sign: ownerSigns([], 'STRANGER')}, /owner account/],
     ['the owner cannot be read', {owners: new Map(), sign: ownerSigns([])}, /^The owner of the wallet account could not be read from the network\. Resume to read it again\.$/],
     ['another policy', {sign: ownerSigns([]), message: approvalMessage({wallet: 'WALLET-1', source: 'other'})}, /^The approval differs from the policy that you reviewed or from its wallet account\.$/],
-    ['nothing reviewed', {sign: ownerSigns([]), policy: null}, /^The policy that you reviewed is missing\.$/],
   ]) {
     const {chain, world} = keypairRail({owners}), journal = journalOf(), signed = [];
     const {ask, calls, state} = keypairService({message});
@@ -782,6 +785,17 @@ test('a refused approval after a setup that funded the wallet claims nothing abo
     assert.ok(!calls.some(([path]) => path === 'micro/allocation/confirm'), name);
     assert.match(error.message, expected, name);
     assert.doesNotMatch(error.message, claim, name);
+  }
+  // Without the reviewed policy no step can be compared with the owner's request: the setup is not signed either, and
+  // the message gives the reason and no claim.
+  {
+    const {chain, world} = keypairRail(), signed = [];
+    const {ask, state} = keypairService();
+    const error = await installAndFund({ask, sign: async s => (signed.push(s.action), `signed:${s.payload}`), journal: journalOf(), key: 'flow', policyId, agent, amount,
+      reviewed: null, walletKind: 'native', onStep() {}}, chain).then(() => null, e => e);
+    assert.equal(error.message, 'The policy that you reviewed is missing, so this step cannot be compared with it.');
+    assert.deepEqual([signed, world.sent.length, world.created, state.wallet], [[], 0, [], null]);
+    assert.doesNotMatch(error.message, claim);
   }
   // A network that signs no approval says that and no more.
   const {chain, world} = keypairRail(), journal = journalOf();
@@ -1377,4 +1391,87 @@ test('the asset of a reactive host is copied by its fields: a proxy of it instal
   const asset = new Proxy({...TKN}, {});
   await installAndFund({ask, sign: ownerSigns(signed), journal: journalOf(), key: 'flow', policyId, agent, amount, reviewed: {...reviewed(), asset}, walletKind: 'native', onStep() {}}, chain);
   assert.deepEqual([world.preparedAssets, signed], [[TKN], ['set_up_wallet', 'approve_policy']]);
+});
+
+// The owner's intent of each transaction step. The workflow builds it from its own inputs, which the host took from
+// the owner's own input, and hands it to the signer with the step: the rail's signing element compares the two before
+// the wallet opens.
+const intents = seen => async (s, intent) => (seen.push([s.action, intent]),
+  s.action === 'approve_policy' ? Buffer.from(signatureOf(OWNER, s.hash)).toString('base64') : s.action === 'set_up_wallet' ? `signed:${s.payload}` : `signed-${s.action}-${s.hash[0]}`);
+const policy = {source, params: {payment_limit: {Int: '5'}}};
+
+test('every transaction step reaches the signer with what the owner asked for, from the inputs of the workflow', async () => {
+  // A contract wallet: the creation, which funds it, with the installation's identifier.
+  const seen = [];
+  await installAndFund({ask: service({submit: confirmed}).ask, sign: intents(seen), journal: journalOf(), key, policyId, agent, amount, reviewed: policy,
+    installation: 'installation-1', onStep() {}});
+  const base = {owner: OWNER, walletKind: 'standard', reviewed: policy, installation: 'installation-1', agent};
+  assert.deepEqual(seen, [['create_wallet', {action: 'create_wallet', ...base, amount}]]);
+  // A wallet that an earlier run installed without funding: the funding names that wallet and the amount.
+  const funding = [];
+  const installedService = service({submit: confirmed});
+  installedService.state.installed = true;
+  await installAndFund({ask: installedService.ask, sign: intents(funding), journal: journalOf(), key: 'flow:fund', policyId, agent, amount, reviewed: policy,
+    installation: 'installation-1', onStep() {}});
+  assert.deepEqual(funding, [['fund', {action: 'fund', ...base, wallet: 'CWALLET', amount}]]);
+  // A deployment states the owner's one request, the creation, with each step that the service prepares, whatever the
+  // step's label says: the workflow reads no action from the step, and the rail compares the step with the request.
+  // A step that the service labels as a message approval gets the same request: the rail refuses a message approval
+  // that arrives with a request for a transaction.
+  for (const label of ['extend', 'fund', 'pause', 'withdraw', 'update_params', 'close', 'approve_policy']) {
+    const other = [], labelled = service({submit: confirmed});
+    let settled = false;
+    const ask = async (path, body) => {
+      if (path === 'native/deploy/prepare' && !settled && !labelled.state.installed) return {policyId, walletKind: 'standard', wallet: 'CWALLET', step: step(label, 3)};
+      if (path === 'native/owner/submit' && body.payload.includes(label)) { settled = true; return confirmed(body); }
+      return labelled.ask(path, body);
+    };
+    // What follows the signature is the service's and the network's: this checks what reached the signer.
+    await installAndFund({ask, sign: intents(other), journal: journalOf(), key: `flow:${label}`, policyId, agent, amount, reviewed: policy, onStep() {}}).catch(() => {});
+    const {installation: _, ...unnamed} = base;
+    assert.deepEqual(other[0], [label, {action: 'create_wallet', ...unnamed, amount}], label);
+  }
+  const {installation: _, ...unnamed} = base;
+  // A Custom wallet: the creation names the code of the owner's own build.
+  const custom = [];
+  await installAndFund({ask: customService({held: true}).ask, sign: intents(custom), journal: journalOf(), key: 'flow:custom', policyId, agent, amount,
+    reviewed: policy, walletKind: 'custom', onStep() {}, build: async () => hash(9)});
+  assert.deepEqual(custom, [['create_wallet', {action: 'create_wallet', ...unnamed, walletKind: 'custom', amount, codeHash: hash(9)}]]);
+  // A keypair wallet: the setup is the creation of the wallet account, in the asset of the reviewed policy. The
+  // approval of the policy is a message: the workflow checks its fields itself, and it has no intent.
+  const native = [], {chain} = keypairRail();
+  await installAndFund({ask: keypairService().ask, sign: intents(native), journal: journalOf(), key: 'flow:native', policyId, agent, amount,
+    reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain);
+  assert.deepEqual(native, [
+    ['set_up_wallet', {action: 'create_wallet', owner: OWNER, walletKind: 'native', reviewed: policy, agent, amount}],
+    ['approve_policy', undefined],
+  ]);
+  // A change of values on a contract wallet: the installed policy with every value after the change.
+  const change = [];
+  await updateParams({ask: updates({submit: confirmed}).ask, sign: intents(change), journal: journalOf(), key: 'flow:update', policyId, agent,
+    installation: 'installation-1', params: {payment_limit: {Int: '9'}},
+    installed: {wallet: 'CWALLET', source, rules: ['payment_limit'], params: {payment_limit: {Int: '1'}, daily_limit: {Int: '20'}}}, onStep() {}});
+  assert.deepEqual(change, [['update_params', {action: 'update_params', owner: OWNER, walletKind: 'standard',
+    reviewed: {source, params: {payment_limit: {Int: '9'}, daily_limit: {Int: '20'}}}, installation: 'installation-1', wallet: 'CWALLET', agent}]]);
+});
+
+test('a transaction step that the workflow cannot name for the owner is never signed', async () => {
+  const none = () => async () => assert.fail('nothing is signed');
+  const refusedWith = (run, text) => assert.rejects(run, error => error instanceof OwnerFlowError && error.retry === false && text.test(error.message));
+  // No signed-in owner, and no reviewed policy: no step can be compared with the owner's request.
+  for (const [input, text] of [[{owner: undefined}, /signed-in owner account is missing/], [{owner: ''}, /signed-in owner account is missing/],
+    [{reviewed: undefined}, /policy that you reviewed is missing/], [{reviewed: {params: {}}}, /policy that you reviewed is missing/]]) {
+    await refusedWith(installAndFund({ask: service({submit: confirmed}).ask, sign: none(), journal: journalOf(), key: `k:${text}`, policyId, agent, amount, onStep() {}, ...input}), text);
+    await refusedWith(installAndFund({ask: keypairService().ask, sign: none(), journal: journalOf(), key: `n:${text}`, policyId, agent, amount, walletKind: 'native',
+      onStep() {}, ...input}, keypairRail().chain), text);
+  }
+  await refusedWith(updateParams({ask: updates({submit: confirmed}).ask, sign: none(), journal: journalOf(), key: 'u:1', policyId, params: {p: {Int: '1'}}, owner: undefined, onStep() {}}),
+    /signed-in owner account is missing/);
+  await refusedWith(updateParams({ask: updates({submit: confirmed}).ask, sign: none(), journal: journalOf(), key: 'u:2', policyId, params: {p: {Int: '1'}}, installed: undefined, onStep() {}}),
+    /installed policy that you reviewed is missing/);
+  // The service names another owner than the signed-in account for the wallet account.
+  const {chain, world} = keypairRail();
+  await refusedWith(installAndFund({ask: keypairService().ask, sign: none(), journal: journalOf(), key: 'n:owner', policyId, agent, amount, owner: 'ANOTHER',
+    reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain), /another owner than the signed-in account/);
+  assert.equal(world.prepared, 0);
 });

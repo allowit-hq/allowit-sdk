@@ -1,5 +1,5 @@
 // A host's view of the SDK types. The owner workflows' rail hooks, the catalog and the param values are Core's contract.
-import type {OwnerChain, OwnerStep, TransactionRecord, RailPlugin, InstallAndFundInput, UpdateParamsInput} from '../src/registry.js';
+import type {OwnerChain, OwnerIntent, OwnerStep, TransactionRecord, RailPlugin, InstallAndFundInput, UpdateParamsInput, ElementData} from '../src/registry.js';
 import type {CatalogEntry, SearchResult, Ranking, ParamValue, AccessKind} from '../src/registry.js';
 import type {Quantity, Settlement, LimitReport, PaidService, PaymentChallenge, PaymentProof, WalletKindInfo} from '../src/registry.js';
 import type {WalletKindId, AssetDisplay, PaymentLimit, WalletLimits, OperationReports} from '../src/registry.js';
@@ -11,9 +11,17 @@ const record: TransactionRecord = {hash: step.hash, ledger: 7, successful: true}
 const chain: OwnerChain = {transaction: async () => record, expiredRecord: async () => null};
 const plugin: RailPlugin | undefined = rails()[0];
 const hooks: OwnerChain | undefined = plugin?.ownerChain;
-const input: Omit<InstallAndFundInput, 'ask' | 'sign' | 'journal'> = {key: 'k', policyId: 'p', agent: 'a', amount: '5', walletKind: 'custom', onStep() {}};
+const input: Omit<InstallAndFundInput, 'ask' | 'sign' | 'journal'> = {key: 'k', policyId: 'p', owner: 'o', agent: 'a', amount: '5', walletKind: 'custom', onStep() {}};
 // @ts-expect-error The workflow takes the wallet kind that the owner reviewed.
-const unreviewed: Omit<InstallAndFundInput, 'ask' | 'sign' | 'journal'> = {key: 'k', policyId: 'p', agent: 'a', amount: '5', onStep() {}};
+const unreviewed: Omit<InstallAndFundInput, 'ask' | 'sign' | 'journal'> = {key: 'k', policyId: 'p', owner: 'o', agent: 'a', amount: '5', onStep() {}};
+// @ts-expect-error The workflow takes the signed-in owner: every transaction step is compared with the owner's request.
+const ownerless: Omit<InstallAndFundInput, 'ask' | 'sign' | 'journal'> = {key: 'k', policyId: 'p', agent: 'a', amount: '5', walletKind: 'custom', onStep() {}};
+// The signer takes each step with what the owner asked for, in Core's type, and the element takes it as `intent`.
+const ownerIntent: Core.OwnerIntent = {action: 'create_wallet', owner: 'o', walletKind: 'custom', reviewed: {source: 's', params: {}}, agent: 'a', amount: '5'};
+const signing: InstallAndFundInput['sign'] = async (_step, intent) => intent?.action ?? 'message';
+const sameIntent: Same<OwnerIntent, Core.OwnerIntent> = true;
+const signData: ElementData['owner-sign'] = {network: 'n', step, summary: [], intent: ownerIntent, owner: 'o'};
+void [ownerless, signing, sameIntent, signData];
 // Core's reviewed policy, with an asset that a host leaves explicitly undefined, is the reviewed input of both workflows.
 const reviewedPolicy: Core.ReviewedPolicy = {source: 's', params: {}, asset: undefined};
 const reviewedInput: Omit<InstallAndFundInput, 'ask' | 'sign' | 'journal'> = {...input, reviewed: reviewedPolicy};

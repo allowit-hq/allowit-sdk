@@ -79,6 +79,16 @@ that it can never apply.
 `installAndFund` takes the wallet kind that the owner reviewed (`walletKind`). That kind, never the service's reply,
 decides whether the owner sets up a wallet account and whether a creation needs the owner's build, and a deployment
 reply that names another kind is refused before anything is signed.
+Each workflow takes the signed-in owner account (`owner`) and builds Core's `OwnerIntent` for every step that signs a
+transaction: the action, the owner, the wallet kind, the reviewed policy (for a change of values, every value after the
+change), the agent's key, the amount, the wallet, the installation's identifier and, for a Custom wallet, the code hash
+of the owner's build. Every value is an input of the workflow or, for a funding, the wallet that the deployment reply names; none comes from the step, its label included. The rail binds a named wallet to the owner's account: a contract wallet by its installation, a wallet account by its own setup transaction. A host that takes an input from a service's reply gives that service the same word in the comparison. The host's `sign(step,
+intent)` passes the intent to the rail's `owner-sign` element as `data.intent`, and the rail refuses a step that
+differs before the wallet opens. A message approval has no intent: the workflow checks its fields itself. A deployment
+states one request, the creation of the reviewed wallet, with each step that the service prepares; a rail that
+makes the comparison refuses any other step. Without the owner or the reviewed policy no transaction step reaches the
+host's `sign`. The comparison itself is the rail's: a rail whose element makes none signs the step as before. A rail that makes it
+states `ownerSignComparesIntent` in its registry entry, and a host offers the owner steps of a rail only with it.
 
 A host never prints a unit of its own. An asset without a known unit is an error in Rust and `null` in npm.
 `npm/src/wallet-kinds.js` is generated from Core by the test `npm_wallet_kinds_equal_the_core_description`;
