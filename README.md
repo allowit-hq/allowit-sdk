@@ -59,6 +59,7 @@ are listed in the [Core README](https://github.com/allowit-hq/allowit-core/blob/
 | Change the params of a draft | `owner::edit_params(cx, EditParams)`, `owner::revise(cx, Revise)` | the `micro/params` and `micro/revise` owner routes |
 | Change the params of an active wallet | `owner::update_params(cx, UpdateParams)`; server: `Runtime::prepare_params_update`, `Configuration::with_params` | `updateParams(network, input)` |
 | Verify an installation on the ledger | `owner::verify(cx, document)` returns `Verification { matches, comparisons, state }` | |
+| Pause, resume, return the funds of or close a wallet without the server | `owner::wallet_step(cx, WalletStep)` | |
 | Host and native placements | `owner::paired_export(network, document)` returns `PairedExport { host, native }` | |
 
 An owner changes installed params on an active wallet with one signature. The server prepares the owner step
@@ -68,6 +69,13 @@ their request ID or journal key. `owner::verify` compares the owner's document w
 state back; `Verification::matches` is true only when every comparison matches. A rail without a call declares
 `Feature::EditParams`, `UpdateParams`, `Verify` or `PairedExport` skipped, and the server refuses `updateParams`
 with the code `update_unavailable` for a wallet kind without owner-signed updates.
+
+`owner::wallet_step` runs one owner step on an installed wallet without the server: the rail of the network
+builds it from the owner's document and RPC endpoint and states each transaction to the request's `confirm`
+function in its own words (the wallet, the keys and the amount); then the owner's key signs it, and the rail
+sends it to the network. An error from `confirm` signs nothing. The SDK checks the context against the caller's own server authority and asks the server nothing, so
+the step works while the server does not answer. It is resume-safe under its request ID, and a step whose result
+the ledger already shows signs nothing. A rail without such steps refuses with Core's `unsupported` error.
 
 The npm owner workflows, `installAndFund` and `updateParams`, live in
 [`npm/src/owner-workflow.js`](npm/src/owner-workflow.js). They hold the journal of signed steps, the recovery of a step
@@ -79,6 +87,16 @@ that it can never apply.
 `installAndFund` takes the wallet kind that the owner reviewed (`walletKind`). That kind, never the service's reply,
 decides whether the owner sets up a wallet account and whether a creation needs the owner's build, and a deployment
 reply that names another kind is refused before anything is signed.
+Each workflow takes the signed-in owner account (`owner`) and builds Core's `OwnerIntent` for every step that signs a
+transaction: the action, the owner, the wallet kind, the reviewed policy (for a change of values, every value after the
+change), the agent's key, the amount, the wallet, the installation's identifier and, for a Custom wallet, the code hash
+of the owner's build. Every value is an input of the workflow or, for a funding, the wallet that the deployment reply names; none comes from the step, its label included. The rail binds a named wallet to the owner's account: a contract wallet by its installation, a wallet account by its own setup transaction. A host that takes an input from a service's reply gives that service the same word in the comparison. The host's `sign(step,
+intent)` passes the intent to the rail's `owner-sign` element as `data.intent`, and the rail refuses a step that
+differs before the wallet opens. A message approval has no intent: the workflow checks its fields itself. A deployment
+states one request, the creation of the reviewed wallet, with each step that the service prepares; a rail that
+makes the comparison refuses any other step. Without the owner or the reviewed policy no transaction step reaches the
+host's `sign`. The comparison itself is the rail's: a rail whose element makes none signs the step as before. A rail that makes it
+states `ownerSignComparesIntent` in its registry entry, and a host offers the owner steps of a rail only with it.
 
 A host never prints a unit of its own. An asset without a known unit is an error in Rust and `null` in npm.
 `npm/src/wallet-kinds.js` is generated from Core by the test `npm_wallet_kinds_equal_the_core_description`;
@@ -93,6 +111,23 @@ and still links the code's help page. `allowit_sdk::errors` is that catalogue fo
 `errorHelpPath`). `crates/allowit-sdk/tests/error_catalogue.rs` fails for a code that the SDK's Rust source names
 without an entry, and `npm/tests/error-catalogue.test.mjs` for a code constant of the owner workflow or a declared
 code type without one.
+
+`execution::execute`, `status` and `recover` read a server reply that the rail returns as an error
+(`execution::reply`). The rail reports the reply as its sender gave it, and it marks the outcome uncertain when its
+own submit and status steps could not establish it. The SDK decides what the caller is told. A reply that the rail
+left uncertain is an unresolved operation: after the sender's text, the message says to keep the request ID and to
+read its status. Every other reply is the sender's refusal as the sender worded it, and the SDK adds nothing: a
+refused preparation is not reported as an unresolved operation. The SDK changes no exit class, because it holds no
+evidence of its own that an operation was or was not sent. A seller call that fails while it carries the payment
+proof is `seller_failed_after_payment` (`paid_service::SELLER_FAILED_AFTER_PAYMENT`): the proof was on the attempt,
+and its message says to read the request before paying again.
+
+In the owner workflow, a rail's typed refusal of a wallet setup keeps its code in `OwnerFlowError.code`: an owner
+address without an account is `owner_account_unfunded`, and an owner account that cannot pay for the setup is
+`owner_balance_low`, both before any signature and with the rail's own text. A signed step that the service calls
+expired and that the network did not confirm is `owner_transaction_unconfirmed`. An approval signature that does not verify for the owner is
+`wallet_signing_failed`; the workflow names no other signer, because the check shows only that the owner's signature
+is absent. `<allowit-rail>` reports a missing element as `rail_element_unavailable`.
 
 ## Write a portable policy
 
@@ -121,7 +156,7 @@ See the [portable policy reference](docs/policy-reference.md) for source restric
 [`crates/allowit-sdk/`](crates/allowit-sdk/) contains shared workflows without terminal I/O:
 
 - `runtime::Runtime` composes native preparation, required durable retention, submission and recovery.
-- Owner steps that a server sends run in the SDK, over Core's owner-step methods of the rail; a rail without them is refused by their default. `Runtime::submit_owner(step, on, retain, poll, now)` checks the signed step with the rail (`validate_owner_signed`), retains it, sends it once (`broadcast_owner`), again only while the network did not accept it yet, and then looks up its receipt (`observe_owner`) at each polling attempt. The check of the send cutoff before a send is a courtesy by the caller's clock: the network enforces the bound, and a lapse is proven only by `owner_step_lapsed`. A step that the check refuses is not sent by the call: only its receipt answers. `now` is a whole second that the caller read before the call: every check and send takes the second after it plus the whole seconds that the call has taken, so the last second before a cutoff sends nothing. An uncertain send ends the call, and so does a lookup that fails; each error names the step's transaction. Before any other send the caller looks the step up by Core's rule: its receipt (`observe_owner`), then what the network holds (`owner_status`); a step that the network holds waits for its receipt. A rejected send is the rail's error. `on` is the installation that the step acts on, or none for a step that leaves before its wallet is installed, as a creation: every check and every send carries it, and the rail reads the liveness of that wallet before each send. A step on a lapsed wallet is refused for that attempt with Core's `contract_expired` and not sent, the step that renews the wallet's own lifetime excepted; a liveness read without an answer is an uncertain error, no lapse and no pass. `Runtime::submit_owner_step(store, step, on, now)` is the journal form for a caller that keeps a durable record: one pass over the step's record in an `OwnerStepStore` (`MemoryOwnerSteps` in memory), which binds the step's identity to its signed bytes and its installation. It records the step as possibly sent before it leaves, looks a possibly sent step up before any other send, sends the same bytes again only while that lookup stays inconclusive and the rail's check passes, closes a possibly sent step for good when its clock has reached the cutoff (it reads the clock after each lookup, also one that failed, and after a send, since each takes time), and answers the recorded status, which is final only with the step's receipt. A store keeps what is final: it never reopens a closed record and never replaces the status of a receipt. A journal write that fails ends the call with that failure. `Runtime::validate_owner_signed`, `broadcast_owner`, `owner_status`, `owner_step_lapsed`, `wallet_closed` and `prepare_close` pass through to the rail.
+- An owner step that a server sends is run by its rail. `Runtime::run_owner_step(journal, step, on, now)` is one pass of the rail over the step (Core's `run_owner_step`): the rail looks the step up, checks it, sends it and proves its lapse, in its own order, and writes its own record of the step through `journal` (Core's `OwnerStepJournal`). The SDK decides none of it: it hands the call to the rail and gives back the rail's answer unchanged, Core's `OwnerStepPass`: the state (`OwnerStepState`: settled with the receipt, pending, not sent, lapsed, or ended without a result) and the rail's notices (`Warning`). The receipt converts to the SDK's `Receipt`. The caller owns the store behind the journal, keeps the bytes of each step apart, reads none of them and lets one pass at a time run a step. `on` is the installation that the step acts on, or none for a step that leaves before its wallet is installed, as a creation. An error leaves the step as the journal holds it; `owner_transaction_expired` comes only for a step at its send cutoff of which nothing can be pending (it never left, or the network refused each send of it), and the caller drops that step. A rail without a pass refuses with Core's "unsupported" and touches no journal. `Runtime::owner_warnings(installation)` gives the rail's notices about an installed wallet, as `wallet_expires_soon`, for a caller that shows them beside a prepared step. `Runtime::validate_owner_signed`, `broadcast_owner`, `observe_owner`, `owner_status`, `owner_step_lapsed`, `wallet_closed` and `prepare_close` pass through to the rail; `wallet_closed(installation, since)` takes the height of what the caller last knows of the wallet. For a wallet that the rail's read shows absent it gives the height of that read; for a wallet that the read shows present, and for a wallet kind that never closes, it gives nothing.
 - `plugins` holds the rail plugin registry. `plugins::for_network(network)` returns the registered `RailPlugin` (trait in `allowit_core::vendor::plugin`) for a CAIP-2 id or alias. Engine, CLI and app code reach vendor behavior only through it.
 - `generation`, `owner` and `execution` dispatch owner sign-in, policy generation, owner workflows, execution, status and recovery to the selected plugin. Callers pass their signer capability and a private core `Store`.
 - `typed_request` bounds document ingress and derives the versioned operation identity.

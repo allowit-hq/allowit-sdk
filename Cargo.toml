@@ -11,9 +11,9 @@ repository = "https://github.com/allowit-hq/allowit-sdk"
 # and the rail crates depend on Allowit core. Every crate in the build must name the same core
 # revision, so Cargo builds one copy of core and the plugin trait objects match.
 [workspace.dependencies]
-allowit-core = { git = "https://github.com/allowit-hq/allowit-core.git", rev = "89232351823e9491840b807034ff436bf9385edf", default-features = false }
-allowit-solana = { git = "https://github.com/allowit-hq/allowit-contracts-solana.git", rev = "bd3960aeb2379dabaa1d2d89f5cc0e13c7354e60" }
-allowit-stellar = { git = "https://github.com/allowit-hq/allowit-contracts-stellar.git", rev = "00bde59768abe53b61d14a75ba430b0c4977ad57" }
+allowit-core = { git = "https://github.com/allowit-hq/allowit-core.git", rev = "93933d94e58cdd7bc75db6d23d26da6ec4ac97df", default-features = false }
+allowit-solana = { git = "https://github.com/allowit-hq/allowit-contracts-solana.git", rev = "452559e02b055a1aa9aeefa1f74e1d11081db8fd" }
+allowit-stellar = { git = "https://github.com/allowit-hq/allowit-contracts-stellar.git", rev = "95ac7694e1d91b834bb7d9c7af4216fd377cc35c" }
 
 # Every Allowit workspace uses this profile block, so a shared target directory
 # builds each shared crate once. Release builds keep overflow checks, which the

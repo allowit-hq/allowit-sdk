@@ -52,7 +52,7 @@ impl Context<'_> {
 pub use allowit_core::vendor::owner::{
     Activate, Comparison, Counters, Deploy, EditParams, HostPlacement, NativePlacement,
     NativeWalletAsset, PairedExport, Question, Revise, Setup, StateReadback, UpdateParams,
-    Verification,
+    Verification, WalletStep, WalletStepAction,
 };
 /// The question that the owner confirms before the rail of `network` signs `step`: what the step
 /// does on the ledger, in that rail's words. `None` keeps the host's own question, and so does a
@@ -109,6 +109,9 @@ pub fn export(
         .install(cx.network, cx.backend, raw)?
         .with_authority(cx.authority)
 }
+/// The setup of an agent's own wallet by the network's rail. `request.asset` is the asset that
+/// the owner confirmed: the rail signs and resumes the setup only for that asset. A host shows
+/// the owner the asset and the amount that it passes here.
 pub fn setup(cx: &Context<'_>, request: Setup<'_>) -> Result<serde_json::Value> {
     cx.check()?;
     let store = || owner_store(cx.root, cx.network);
@@ -158,6 +161,20 @@ pub fn update_params(cx: &Context<'_>, request: UpdateParams<'_>) -> Result<serd
     for_network(cx.network)?
         .owner()
         .update_params(&cx.provider_context(&store), request)
+}
+/// One owner step on an installed wallet without the server: pause, resume, a return of funds
+/// or the close of the wallet. The rail of the network builds the step from the owner's
+/// document and the RPC endpoint of `cx`, states each transaction to the request's `confirm`
+/// function, the owner's key signs it, and the rail sends it to the network. The context's
+/// server authority is checked against the document as for every owner command, from the
+/// caller's own configuration: no request reaches the server, so the step works while the
+/// server does not answer. It is resume-safe under its request ID.
+pub fn wallet_step(cx: &Context<'_>, request: WalletStep<'_>) -> Result<serde_json::Value> {
+    cx.check()?;
+    let store = || owner_store(cx.root, cx.network);
+    for_network(cx.network)?
+        .owner()
+        .wallet_step(&cx.provider_context(&store), request)
 }
 /// One owner route that needs no rail step, such as the owner's reputation vote. The SDK signs
 /// the owner in ([`crate::owner_session::Session`]): the rail of the network only signs the

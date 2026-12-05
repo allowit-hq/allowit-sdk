@@ -5,9 +5,10 @@ use allowit_core::vendor::runtime as native;
 pub use native::{
     Accounting, Action, Debit, Evaluator, Expense, ExpenseBound, FeeCeiling, Lifetime,
     OWNER_TRANSACTION_EXPIRED, OperationOutcome, OwnerAction, OwnerInfo, OwnerSignedInfo,
-    PacketInfo, ParamsUpdate, PolicyInstallation, Poll, Problem, ReceiptInfo, Resources,
-    STALE_OWNER_OBSERVATION, SendingAccounts, Settlement, Signature, Signer, Snapshot, Status,
-    Terms, Tier, Transport, Usage, Validity,
+    OwnerStepJournal, OwnerStepPass, OwnerStepState, PacketInfo, ParamsUpdate, PolicyInstallation,
+    Poll, Problem, ReceiptInfo, Resources, STALE_OWNER_OBSERVATION, SendingAccounts, Settlement,
+    Signature, Signer, Snapshot, Status, Terms, Tier, Transport, Usage, Validity,
+    WALLET_EXPIRES_SOON, Warning,
 };
 pub(crate) use native::{Kind, Packet};
 use serde::{Deserialize, Serialize};
@@ -247,78 +248,12 @@ pub trait OperationStore {
     fn load(&self, id: [u8; 32]) -> Result<Option<(Signed, Status)>>;
     fn record(&mut self, id: [u8; 32], signed: &Signed, status: Status) -> Result<()>;
 }
-/// What a journal holds of one owner-signed step.
-#[derive(Clone, Debug)]
-pub struct OwnerStepRecord {
-    pub step: OwnerSigned,
-    /// The wallet of the installation that the step acts on, or `None` for a step that leaves
-    /// before its wallet is installed, as a creation.
-    pub wallet: Option<String>,
-    /// `Prepared`: not sent, and nothing is pending. `SubmissionUnknown`: possibly sent.
-    /// `Submitted`: the network accepted it. `Confirmed` or `Failed`: its receipt.
-    pub status: Status,
-    /// The step reached its send cutoff ([`OwnerSignedInfo::expires_at`]) after it was possibly
-    /// sent: it is never sent again, whatever a later clock says, and only its receipt or its
-    /// lapse ends it.
-    pub closed: bool,
-}
-/// A journal of owner-signed steps by their identity ([`OwnerSigned::info`]): the owner steps'
-/// [`OperationStore`], with its one writer. A record binds a step's identity to its signed
-/// bytes and to its installation. A store keeps what is final: it never reopens a closed record
-/// and never replaces the status of a receipt.
-pub trait OwnerStepStore {
-    fn load(&self, identity: &[u8]) -> Result<Option<OwnerStepRecord>>;
-    fn record(&mut self, identity: &[u8], record: &OwnerStepRecord) -> Result<()>;
-}
-/// A journal of owner steps held in memory, for a caller that keeps no durable one.
-#[derive(Default)]
-pub struct MemoryOwnerSteps(std::collections::BTreeMap<Vec<u8>, OwnerStepRecord>);
-impl OwnerStepStore for MemoryOwnerSteps {
-    fn load(&self, identity: &[u8]) -> Result<Option<OwnerStepRecord>> {
-        Ok(self.0.get(identity).cloned())
+/// The receipt of a step, as a rail gave it in the state of a pass
+/// ([`OwnerStepState::Settled`]), in this crate's carrier.
+impl From<native::Receipt> for Receipt {
+    fn from(receipt: native::Receipt) -> Self {
+        Self(receipt.0)
     }
-    fn record(&mut self, identity: &[u8], record: &OwnerStepRecord) -> Result<()> {
-        if let Some(held) = self.0.get(identity) {
-            same_owner_step(held, &record.step, record.wallet.as_deref())?;
-            let ended = matches!(held.status, Status::Confirmed | Status::Failed);
-            if (held.closed && !record.closed) || (ended && record.status != held.status) {
-                return Err(crate::error::Error::config(
-                    "Owner step record is final: it is not reopened",
-                ));
-            }
-        }
-        self.0.insert(identity.to_vec(), record.clone());
-        Ok(())
-    }
-}
-/// Refuse other signed bytes or another installation under the identity of the record `held`.
-fn same_owner_step(held: &OwnerStepRecord, step: &OwnerSigned, wallet: Option<&str>) -> Result<()> {
-    if held.step.bytes() != step.bytes() || held.step.network() != step.network() {
-        return Err(crate::error::Error::config(
-            "Owner step identity already binds different signed bytes",
-        ));
-    }
-    if held.wallet.as_deref() != wallet {
-        return Err(crate::error::Error::config(
-            "Owner step identity already binds another installation",
-        ));
-    }
-    Ok(())
-}
-/// The clock value of a check or a send in a call that began at `started` with the caller's
-/// `now`: the second after `now` plus the whole seconds since `started`. `now` names a whole
-/// second that the caller read before the call, so the value is not behind the caller's clock
-/// when it is computed, for a call that began within that second. It is the value that the rail's
-/// check receives, not the moment at which a request leaves: the time between the caller's
-/// reading of `now` and the call, and between a check and the departure of its send, is not
-/// counted. Core's cutoff is the caller's send rule and no proof of a lapse.
-fn later(now: u64, started: std::time::Instant) -> u64 {
-    now.saturating_add(1)
-        .saturating_add(started.elapsed().as_secs())
-}
-/// Whether the refusal is the final one of a step at or past its send cutoff.
-fn owner_step_expired(e: &crate::error::Error) -> bool {
-    e.api_code.as_deref() == Some(OWNER_TRANSACTION_EXPIRED)
 }
 pub struct ObservedAuthorization {
     pub signed: Signed,
@@ -569,12 +504,6 @@ impl Runtime {
     /// its authorization can execute it any more. `false` means not proven.
     pub fn lapsed(&self, p: &Prepared) -> Result<bool> {
         self.provider.lapsed(&native::Prepared(p.0.clone()))
-    }
-    /// Whether the owner transaction with hash `hash` lapsed: it never applied and can no longer
-    /// apply. The server prepared it at height `since`, valid until `expires_at`. `false` means
-    /// not proven.
-    pub fn owner_lapsed(&self, hash: &[u8; 32], expires_at: u64, since: u64) -> Result<bool> {
-        self.provider.owner_lapsed(hash, expires_at, since)
     }
     /// What the receipt `r` of the operation `p`, carried by the signed envelope `signed`,
     /// changes, as the rail reads it ([`Settlement`]): the outcome, the usage, the operation's own
@@ -917,258 +846,45 @@ impl Runtime {
             .read_owner_signed(&native::OwnerPacket(p.0.clone()), signed_payload)
             .map(|p| OwnerSigned(p.0))
     }
-    /// Send the owner-signed step `p` and wait for its receipt, in `poll.attempts` attempts and
-    /// at least one. `on` is the installation that the step acts on, or `None` for a step that
-    /// leaves before its wallet is installed, as a creation; every check and every send carries
-    /// it. The rail checks the step ([`Self::validate_owner_signed`]) and `retain`
-    /// keeps it before it leaves. It is sent once (`broadcast_owner`), again only while the
-    /// network did not accept it yet, and then looked up until its receipt. The check of the
-    /// time bound before a send is a courtesy by the caller's clock: the network enforces the
-    /// bound, and a lapse is proven only by [`Self::owner_step_lapsed`]. A step that the check
-    /// refuses is not sent by this call: only its receipt answers, and without one its result
-    /// stays unknown. `now` is a whole second that the caller read before
-    /// the call: every check and send takes the second after it plus the whole seconds that the
-    /// call has taken.
+    /// One pass of the owner-signed step `p`, run by its rail (Core's
+    /// `RuntimeProvider::run_owner_step`). The rail looks the step up, checks it, sends it and
+    /// proves its lapse, in its own order, and writes its own record of the step through
+    /// `journal`: this crate decides none of it and reads no record. `on` is the installation
+    /// that the step acts on, or `None` for a step that leaves before its wallet is installed,
+    /// as a creation. `now` is the caller's clock in Unix seconds. The caller owns the store
+    /// behind `journal`, keeps each step's record apart, and lets one pass at a time run a step.
     ///
-    /// An uncertain send ends the call, and so does a lookup that fails; a step without a
-    /// receipt after the last attempt is an error too. Each of these errors names the step's
-    /// transaction, and a failed lookup keeps its kind, code and details. Before any other send
-    /// or any replacement the caller looks the step up by Core's rule: its receipt
-    /// ([`Self::observe_owner`]), then what the network holds ([`Self::owner_status`]); a step
-    /// that the network holds waits for its receipt. A send that the network rejects is the
-    /// rail's error. A rail without Core's owner-step methods is refused by their default.
-    pub fn submit_owner(
+    /// The answer is the rail's own: Core's `OwnerStepPass`, the step's state after the pass
+    /// with the rail's notices. The receipt of a settled step converts to this crate's
+    /// [`Receipt`] (`From`). An error leaves the step as the journal holds it, and the caller
+    /// asks again later. One error is final: `OWNER_TRANSACTION_EXPIRED` comes only for a step
+    /// at its send cutoff of which nothing can be pending (it never left, or the network
+    /// refused each send of it), and the caller drops that step. A rail without a pass refuses
+    /// with Core's "unsupported" and touches no journal.
+    pub fn run_owner_step(
         &self,
+        journal: &mut dyn OwnerStepJournal,
         p: &OwnerSigned,
         on: Option<&Installation>,
-        retain: impl FnOnce(&OwnerSigned) -> Result<()>,
-        poll: Poll,
         now: u64,
-    ) -> Result<Receipt> {
-        // The call's time counts from its first statement.
-        let started = std::time::Instant::now();
-        let clock = || later(now, started);
-        let step = native::OwnerSigned(p.0.clone());
-        let on = on.map(|i| &i.0);
-        let id = hex(&p.info()?.identity);
-        // A lookup that failed: the result is unknown, and the failure keeps its kind, its code
-        // and its details.
-        let unknown = |e: crate::error::Error| crate::error::Error {
-            message: format!(
-                "Transaction {id} result is unknown ({}); look it up again before any replacement",
-                e.message
-            ),
-            ..e
-        };
-        // A step that the check of the bound refuses is not sent by this call: only its
-        // receipt answers.
-        let past_bound = || match self.observe_owner(p) {
-            Ok(Some(receipt)) => Ok(receipt),
-            Ok(None) => Err(crate::error::Error::uncertain(
-                "Original owner result remains unknown. Retain its packet; do not replace it.",
-            )),
-            Err(e) => Err(unknown(e)),
-        };
-        match self.provider.validate_owner_signed(&step, on, clock()) {
-            Err(e) if owner_step_expired(&e) => return past_bound(),
-            Err(e) => return Err(e),
-            Ok(()) => {}
-        }
-        retain(p)?;
-        let mut accepted = false;
-        for attempt in 0..poll.attempts.max(1) {
-            if attempt > 0 {
-                std::thread::sleep(poll.interval);
-            }
-            if !accepted {
-                match self.provider.broadcast_owner(&step, on, clock()) {
-                    Ok(Status::Submitted) => accepted = true,
-                    // Not accepted yet, and nothing is pending: the next attempt sends again.
-                    Ok(Status::Prepared) => continue,
-                    // Uncertain: the caller looks the step up before any other send.
-                    Ok(_) => {
-                        return Err(crate::error::Error::config(format!(
-                            "Transaction {id} result is unknown (Uncertain native broadcast); look it up again before any replacement"
-                        )));
-                    }
-                    Err(e) if owner_step_expired(&e) => return past_bound(),
-                    Err(e) => return Err(e),
-                }
-            }
-            match self.observe_owner(p) {
-                Ok(Some(receipt)) => return Ok(receipt),
-                Ok(None) => {}
-                Err(e) => return Err(unknown(e)),
-            }
-        }
-        Err(crate::error::Error::config(format!(
-            "Transaction {id} has no terminal result yet; look it up again before any replacement"
-        )))
+    ) -> Result<OwnerStepPass> {
+        self.provider.run_owner_step(
+            journal,
+            &native::OwnerSigned(p.0.clone()),
+            on.map(|i| &i.0),
+            now,
+        )
+    }
+    /// The rail's notices about the installed wallet now, unchanged ([`Warning`]): none for a
+    /// wallet with no risk that the rail reads. A notice refuses nothing. A read that fails is
+    /// an error; the caller then shows no notice and holds no step back for it.
+    pub fn owner_warnings(&self, i: &Installation) -> Result<Vec<Warning>> {
+        self.provider.owner_warnings(&i.0)
     }
     pub fn observe_owner(&self, p: &OwnerSigned) -> Result<Option<Receipt>> {
         self.provider
             .observe_owner(&native::OwnerSigned(p.0.clone()))
             .map(|p| p.map(|p| Receipt(p.0)))
-    }
-    /// Send the owner-signed step `p` at most once through the journal `store`, keyed by the
-    /// step's identity ([`OwnerSigned::info`]), by Core's rules for a caller
-    /// (`RuntimeProvider::broadcast_owner`), and answer its recorded status. `on` is the
-    /// installation that the step acts on, or `None` for a step that leaves before its wallet is
-    /// installed, as a creation: the journal binds the step to it, and every check and every
-    /// send carries it, so the rail reads the wallet's liveness before each send.
-    ///
-    /// A step that the journal holds as possibly sent is looked up first. Its receipt records
-    /// and returns its final status (the receipt itself is [`Self::observe_owner`]'s). A step
-    /// that the network accepted waits for its receipt and is not sent again, unless the rail
-    /// shows that nothing of it is pending (`Prepared` of `owner_status`). After an uncertain
-    /// send, the same bytes are sent again while the lookup stays inconclusive and the rail's
-    /// check passes. A lookup that fails is that error: nothing is sent, and the record stays.
-    ///
-    /// The cutoff ([`OwnerSignedInfo::expires_at`]) is final. A possibly sent step is closed in
-    /// the journal when the call's clock has reached it: the clock is read after each lookup,
-    /// also one that failed, and after a send. At its cutoff no answer of a lookup clears it,
-    /// and a closed step is looked up for its receipt only. This journal sends a closed step
-    /// never again, also when a later call brings an earlier clock: only its receipt or its
-    /// lapse ([`Self::owner_step_lapsed`]) ends it. A step that was never sent returns the
-    /// rail's refusal, and at its cutoff the caller drops it.
-    ///
-    /// A step is recorded as possibly sent before it leaves. The answer of a send speaks for
-    /// that send only: a send that the rail refused or the network rejected is that error, and
-    /// it leaves a step that was never sent before as not sent, and an earlier uncertain send
-    /// as possibly sent. A refusal for this attempt (`CONTRACT_EXPIRED`) and a check that got no
-    /// answer are that error too: a possibly sent step stays as it was, a step that was never
-    /// sent stays not sent, and a later call checks again. `now` is a whole second that the
-    /// caller read before the call: every check and send takes the second after it plus the
-    /// whole seconds that the call has taken. The answer is never final without a receipt.
-    ///
-    /// A journal write that fails ends the call with that failure, and the journal then holds
-    /// what it held before that write. So a step that the rail did not send can stay recorded as
-    /// possibly sent, and a step that the network accepted as possibly sent only: a later call
-    /// looks it up, and Core lets the same bytes leave again while that lookup stays
-    /// inconclusive. A journal that loses the write that closes a step can reopen it only for a
-    /// caller whose clock goes back.
-    pub fn submit_owner_step(
-        &self,
-        store: &mut dyn OwnerStepStore,
-        p: &OwnerSigned,
-        on: Option<&Installation>,
-        now: u64,
-    ) -> Result<Status> {
-        // The call's time counts from its first statement.
-        let started = std::time::Instant::now();
-        let clock = || later(now, started);
-        let info = p.info()?;
-        let id = info.identity;
-        let step = native::OwnerSigned(p.0.clone());
-        let wallet = on.map(|i| i.0.description.wallet.as_str());
-        let on = on.map(|i| &i.0);
-        let mut record = match store.load(&id)? {
-            Some(held) => {
-                same_owner_step(&held, p, wallet)?;
-                held
-            }
-            None => OwnerStepRecord {
-                step: p.clone(),
-                wallet: wallet.map(str::to_owned),
-                status: Status::Prepared,
-                closed: false,
-            },
-        };
-        if matches!(record.status, Status::Confirmed | Status::Failed) {
-            return Ok(record.status);
-        }
-        // The cutoff is final for a possibly sent step: the step closes when the call's clock
-        // has reached it. A lookup and a send take time, so the clock is read after each
-        // lookup, also one that failed, and after a send.
-        let close_at_cutoff = |record: &mut OwnerStepRecord, store: &mut dyn OwnerStepStore| {
-            if record.status != Status::Prepared && !record.closed && clock() >= info.expires_at {
-                record.closed = true;
-                store.record(&id, record)?;
-            }
-            Ok::<(), crate::error::Error>(())
-        };
-        if record.status != Status::Prepared {
-            let receipt = self.observe_owner(p);
-            close_at_cutoff(&mut record, store)?;
-            if let Some(receipt) = receipt? {
-                record.status = receipt.info()?.status;
-                store.record(&id, &record)?;
-                return Ok(record.status);
-            }
-            if record.closed {
-                return Ok(record.status);
-            }
-            let held = self.provider.owner_status(&step);
-            close_at_cutoff(&mut record, store)?;
-            let held = held?;
-            // At its cutoff a possibly sent step stays so, whatever this lookup answered.
-            if record.closed {
-                return Ok(record.status);
-            }
-            match held {
-                Status::Submitted => {
-                    if record.status != Status::Submitted {
-                        record.status = Status::Submitted;
-                        store.record(&id, &record)?;
-                    }
-                    return Ok(record.status);
-                }
-                // The rail's evidence that the network did not accept it and nothing is pending.
-                Status::Prepared => {
-                    record.status = Status::Prepared;
-                    store.record(&id, &record)?;
-                }
-                // An accepted step waits for its receipt.
-                _ if record.status == Status::Submitted => return Ok(record.status),
-                // Inconclusive after an uncertain send: the same bytes may be sent again.
-                _ => {}
-            }
-        }
-        let possibly_sent = record.status != Status::Prepared;
-        // An attempt that the rail refused or the network rejected. The refusal of the cutoff
-        // closes a possibly sent step, and so does the call's clock; any other refusal leaves
-        // the step as it was.
-        let refused = |e: crate::error::Error,
-                       record: &mut OwnerStepRecord,
-                       store: &mut dyn OwnerStepStore| {
-            if possibly_sent && owner_step_expired(&e) {
-                if !record.closed {
-                    record.closed = true;
-                    store.record(&id, record)?;
-                }
-                return Ok(record.status.clone());
-            }
-            close_at_cutoff(record, store)?;
-            Err(e)
-        };
-        if let Err(e) = self.provider.validate_owner_signed(&step, on, clock()) {
-            return refused(e, &mut record, store);
-        }
-        if !possibly_sent {
-            record.status = Status::SubmissionUnknown;
-            store.record(&id, &record)?;
-        }
-        match self.provider.broadcast_owner(&step, on, clock()) {
-            Ok(Status::Submitted) => record.status = Status::Submitted,
-            Ok(Status::Prepared) if !possibly_sent => record.status = Status::Prepared,
-            // Uncertain, or not accepted after an earlier uncertain send: possibly sent.
-            Ok(_) => {}
-            // The rail refused this send or the network rejected it: nothing of it is pending,
-            // and a step that was never sent before is recorded as not sent.
-            Err(e) => {
-                if !possibly_sent {
-                    record.status = Status::Prepared;
-                    store.record(&id, &record)?;
-                }
-                return refused(e, &mut record, store);
-            }
-        }
-        // The send took time too.
-        if record.status != Status::Prepared && clock() >= info.expires_at {
-            record.closed = true;
-        }
-        store.record(&id, &record)?;
-        Ok(record.status)
     }
     /// Whether the caller may send the owner-signed step at `now`, by the rail's rules. `on` is
     /// the installation that the step acts on, or `None` for a step that leaves before its
@@ -1212,10 +928,16 @@ impl Runtime {
         self.provider
             .owner_step_lapsed(&native::OwnerSigned(p.0.clone()), since)
     }
-    /// Whether the wallet of the installation is closed: a wallet kind that closes is gone from
-    /// its network.
-    pub fn wallet_closed(&self, i: &Installation) -> Result<bool> {
-        self.provider.wallet_closed(&i.0)
+    /// Whether one read of the rail shows the wallet of the installation closed: a wallet kind
+    /// that closes is gone from its network. `since` is the height of what the caller last knows
+    /// of the wallet: the height of the receipt that installed it, of the caller's last read of
+    /// it, or of the receipt of its close step. `Some(height)` for a wallet that the read shows
+    /// absent: the height of that read, at or after `since`. `None` for a wallet that the read
+    /// shows present, and for a wallet kind that never closes, which the rail does not read. A
+    /// read of a height before `since` decides nothing: it is an uncertain error, and the wallet
+    /// stays as the caller held it.
+    pub fn wallet_closed(&self, i: &Installation, since: u64) -> Result<Option<u64>> {
+        self.provider.wallet_closed(&i.0, since)
     }
     /// The owner step that closes the wallet of the installation, for a wallet kind that closes.
     pub fn prepare_close(&self, i: &Installation, fee: u64, now: u64) -> Result<OwnerPacket> {
@@ -1315,40 +1037,16 @@ mod code_transactions {
         /// What each expense call carried: the installation's wallet, the transfer's recipient
         /// and units, and the ceiling.
         expensed: Vec<(String, String, i128, FeeCeiling)>,
-        /// The time bound of the owner step.
-        owner_expires_at: u64,
-        /// The answers of the next sends of the owner step; `Submitted` once they are used up.
-        owner_answers: Vec<Status>,
-        owner_sends: usize,
-        /// The lookups of the owner step after which the network holds its receipt.
-        owner_receipt_after: Option<usize>,
-        owner_lookups: usize,
         /// The network holds the owner step pending.
         owner_held: bool,
-        /// The rail shows that the network did not accept the owner step and holds nothing.
-        owner_dropped: bool,
-        /// How long a lookup of the owner step's receipt takes.
-        owner_lookup_time: std::time::Duration,
-        /// How long a lookup of what the network holds of the owner step takes.
-        owner_status_time: std::time::Duration,
-        owner_status_lookups: usize,
-        /// How long a send of the owner step takes.
-        owner_send_time: std::time::Duration,
-        /// The checks of the owner step that pass before `owner_refusal` applies.
-        owner_checks_before_refusal: usize,
-        /// The lookups of what the network holds of the owner step fail.
-        owner_status_fails: bool,
-        /// The rail's check of the owner step gets no answer.
-        owner_check_unanswered: bool,
-        /// The lookups of the owner step's receipt fail with this error.
-        owner_lookup_fails: Option<crate::error::Error>,
-        owner_failed_lookups: usize,
-        /// The network rejects each send of the owner step.
-        owner_rejected: bool,
-        /// The owner step's receipt is of a failed transaction.
-        owner_receipt_failed: bool,
-        /// The typed refusal of the rail's check of the owner step.
-        owner_refusal: Option<&'static str>,
+        /// The answer of the next pass of the owner step.
+        owner_pass: Option<Result<native::OwnerStepPass>>,
+        /// What each pass carried: the installation's wallet, the clock, and the record that
+        /// the journal held.
+        owner_passes: Vec<(Option<String>, u64, Option<Vec<u8>>)>,
+        /// The wallet of each read of the notices, and the error of that read.
+        owner_warned: Vec<String>,
+        owner_warning_fails: Option<crate::error::Error>,
         /// The packet of each check, send, lookup of the network's hold and lapse proof.
         owner_packets: Vec<String>,
         /// The clock of each check and of each send of the owner step.
@@ -1358,7 +1056,7 @@ mod code_transactions {
         owner_checked_on: Vec<Option<String>>,
         /// What each lapse proof, closed-wallet read and close preparation carried.
         owner_lapse_since: Vec<u64>,
-        owner_closed_wallets: Vec<String>,
+        owner_closed_wallets: Vec<(String, u64)>,
         owner_closes: Vec<(String, u64, u64)>,
     }
     struct Packets;
@@ -1686,28 +1384,42 @@ mod code_transactions {
         ) -> Result<native::OwnerSigned> {
             unimplemented!()
         }
-        fn submit_owner<'a>(
+        /// One pass: the double reads the journal, saves its own record and answers as the
+        /// test set it.
+        fn run_owner_step(
             &self,
+            journal: &mut dyn native::OwnerStepJournal,
             p: &native::OwnerSigned,
-            retain: Box<dyn FnOnce(&native::OwnerSigned) -> Result<()> + 'a>,
-            poll: native::Poll,
+            on: Option<&native::Installation>,
             now: u64,
-        ) -> Result<native::Receipt> {
-            unimplemented!()
+        ) -> Result<native::OwnerStepPass> {
+            let held = journal.load()?;
+            let mut chain = self.0.lock().unwrap();
+            chain.owner_packets.push(p.0.document().get().into());
+            chain
+                .owner_passes
+                .push((on.map(|i| i.description.wallet.clone()), now, held));
+            let answer = chain.owner_pass.take().expect("the test sets each pass");
+            drop(chain);
+            let pass = answer?;
+            journal.save(b"the rail's record")?;
+            Ok(pass)
+        }
+        fn owner_warnings(&self, i: &native::Installation) -> Result<Vec<native::Warning>> {
+            let mut chain = self.0.lock().unwrap();
+            chain.owner_warned.push(i.description.wallet.clone());
+            match chain.owner_warning_fails.clone() {
+                Some(error) => Err(error),
+                None => Ok(vec![soon()]),
+            }
         }
         fn observe_owner(&self, p: &native::OwnerSigned) -> Result<Option<native::Receipt>> {
-            let time = self.0.lock().unwrap().owner_lookup_time;
-            std::thread::sleep(time);
-            let mut chain = self.0.lock().unwrap();
-            if let Some(error) = chain.owner_lookup_fails.clone() {
-                chain.owner_failed_lookups += 1;
-                return Err(error);
-            }
-            chain.owner_lookups += 1;
-            let held = chain
-                .owner_receipt_after
-                .is_some_and(|n| chain.owner_lookups > n);
-            Ok(held.then(|| owner_receipt(!chain.owner_receipt_failed)))
+            self.0
+                .lock()
+                .unwrap()
+                .owner_packets
+                .push(p.0.document().get().into());
+            Ok(Some(owner_receipt(true)))
         }
         fn validate_owner_signed(
             &self,
@@ -1721,24 +1433,7 @@ mod code_transactions {
             chain
                 .owner_checked_on
                 .push(on.map(|i| i.description.wallet.clone()));
-            if now >= chain.owner_expires_at {
-                return Err(crate::error::Error::coded(
-                    OWNER_TRANSACTION_EXPIRED,
-                    "The owner step passed its time bound",
-                ));
-            }
-            if chain.owner_check_unanswered {
-                return Err(crate::error::Error::uncertain("The check got no answer"));
-            }
-            match chain.owner_refusal {
-                Some(code) if chain.owner_checked_at.len() > chain.owner_checks_before_refusal => {
-                    Err(crate::error::Error::coded(
-                        code,
-                        "The rail refuses the step",
-                    ))
-                }
-                _ => Ok(()),
-            }
+            Ok(())
         }
         fn broadcast_owner(
             &self,
@@ -1747,39 +1442,16 @@ mod code_transactions {
             now: u64,
         ) -> Result<Status> {
             self.validate_owner_signed(p, on, now)?;
-            let time = self.0.lock().unwrap().owner_send_time;
-            std::thread::sleep(time);
             let mut chain = self.0.lock().unwrap();
             chain.owner_packets.push(p.0.document().get().into());
-            chain.owner_sends += 1;
             chain.owner_sent_at.push(now);
-            if chain.owner_rejected {
-                return Err(crate::error::Error::config("The network rejected the send"));
-            }
-            let answer = if chain.owner_answers.is_empty() {
-                Status::Submitted
-            } else {
-                chain.owner_answers.remove(0)
-            };
-            // A network that accepted the step holds something of it again.
-            if answer == Status::Submitted {
-                chain.owner_dropped = false;
-            }
-            Ok(answer)
+            Ok(Status::Submitted)
         }
         fn owner_status(&self, p: &native::OwnerSigned) -> Result<Status> {
-            let time = self.0.lock().unwrap().owner_status_time;
-            std::thread::sleep(time);
             let mut chain = self.0.lock().unwrap();
             chain.owner_packets.push(p.0.document().get().into());
-            chain.owner_status_lookups += 1;
-            if chain.owner_status_fails {
-                return Err(crate::error::Error::uncertain("The lookup got no answer"));
-            }
             Ok(if chain.owner_held {
                 Status::Submitted
-            } else if chain.owner_dropped {
-                Status::Prepared
             } else {
                 Status::SubmissionUnknown
             })
@@ -1791,12 +1463,13 @@ mod code_transactions {
             // A step that the network holds did not lapse.
             Ok(!chain.owner_held)
         }
-        fn wallet_closed(&self, i: &native::Installation) -> Result<bool> {
+        /// The wallet is absent at the height that the caller gave, plus one.
+        fn wallet_closed(&self, i: &native::Installation, since: u64) -> Result<Option<u64>> {
             let mut chain = self.0.lock().unwrap();
             chain
                 .owner_closed_wallets
-                .push(i.description.wallet.clone());
-            Ok(true)
+                .push((i.description.wallet.clone(), since));
+            Ok(Some(since + 1))
         }
         fn prepare_close(
             &self,
@@ -1863,6 +1536,14 @@ mod code_transactions {
                 observed_height: ceiling.observed_height,
                 day: ceiling.day,
             })
+        }
+    }
+    /// A notice of the rail, with figures in the rail's own terms.
+    fn soon() -> native::Warning {
+        native::Warning {
+            code: WALLET_EXPIRES_SOON.into(),
+            message: "The wallet expires in 3 days".into(),
+            details: Some(serde_json::json!({ "ledgersLeft": 51_840 })),
         }
     }
     /// The receipt of the owner step, confirmed or failed.
@@ -2514,873 +2195,150 @@ mod code_transactions {
         assert_eq!(status(&store), Some(Status::Submitted));
         assert!(store.pending());
     }
-    /// The owner step `{"expires": expires}`, and a runtime over a network as `chain` sets it.
-    fn owner_run(chain: Chain, expires: u64) -> (Runtime, Arc<Mutex<Chain>>, OwnerSigned) {
-        let chain = Arc::new(Mutex::new(Chain {
-            owner_expires_at: expires,
-            ..chain
-        }));
+    /// The owner step `{"expires": 100}`, and a runtime over a network as `chain` sets it.
+    fn owner_run(chain: Chain) -> (Runtime, Arc<Mutex<Chain>>, OwnerSigned) {
+        let chain = Arc::new(Mutex::new(chain));
         let runtime = Runtime {
             provider: Box::new(Rail(chain.clone())),
         };
         let step = OwnerSigned(
-            native::Packet::new(
-                NETWORK,
-                &serde_json::json!({ "expires": expires }),
-                &PACKETS,
-            )
-            .unwrap(),
+            native::Packet::new(NETWORK, &serde_json::json!({ "expires": 100 }), &PACKETS).unwrap(),
         );
         (runtime, chain, step)
     }
-    const OWNER_POLL: Poll = Poll {
-        attempts: 4,
-        interval: std::time::Duration::ZERO,
-    };
-    /// The code of an uncertain error.
-    const UNCERTAIN: i32 = 5;
-    /// Submit the step at `now`: the result, and how often it was retained. A step is retained
-    /// before anything of it is sent.
-    fn submit(
-        runtime: &Runtime,
-        chain: &Arc<Mutex<Chain>>,
-        step: &OwnerSigned,
-        now: u64,
-    ) -> (Result<Receipt>, usize) {
-        let retained = std::cell::Cell::new(0);
-        let result = runtime.submit_owner(
-            step,
-            None,
-            |_| {
-                assert_eq!(chain.lock().unwrap().owner_sends, 0);
-                retained.set(retained.get() + 1);
-                Ok(())
-            },
-            OWNER_POLL,
-            now,
-        );
-        (result, retained.get())
+    /// A journal in memory that counts its reads.
+    #[derive(Default)]
+    struct StepJournal {
+        record: Option<Vec<u8>>,
+        loads: std::cell::Cell<usize>,
+        saves: usize,
     }
-    /// A step is checked, retained, sent once and followed to its receipt. The check and the
-    /// send carry the second after the caller's `now`.
-    #[test]
-    fn an_owner_step_is_retained_sent_once_and_followed_to_its_receipt() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_receipt_after: Some(1),
-                ..Chain::default()
-            },
-            100,
-        );
-        let (receipt, retained) = submit(&runtime, &chain, &step, 10);
-        assert_eq!(receipt.unwrap().info().unwrap().status, Status::Confirmed);
-        let chain = chain.lock().unwrap();
-        assert_eq!(
-            (retained, chain.owner_sends, chain.owner_lookups),
-            (1, 1, 2)
-        );
-        assert_eq!(chain.owner_sent_at, [11]);
-        assert!(chain.owner_checked_at.iter().all(|at| *at == 11));
-        drop(chain);
-        // The receipt of a failed transaction is the step's receipt too.
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_receipt_after: Some(0),
-                owner_receipt_failed: true,
-                ..Chain::default()
-            },
-            100,
-        );
-        let receipt = submit(&runtime, &chain, &step, 10).0.unwrap();
-        assert_eq!(receipt.info().unwrap().status, Status::Failed);
-    }
-    /// A step that the network did not accept yet is sent again with no lookup between. A step
-    /// without a receipt after the last attempt is an error that names its transaction.
-    #[test]
-    fn a_step_is_sent_again_while_the_network_did_not_accept_it() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_answers: vec![Status::Prepared, Status::Submitted],
-                owner_receipt_after: Some(0),
-                ..Chain::default()
-            },
-            100,
-        );
-        submit(&runtime, &chain, &step, 10).0.unwrap();
-        let seen = chain.lock().unwrap();
-        assert_eq!((seen.owner_sends, seen.owner_lookups), (2, 1));
-        drop(seen);
-        // Accepted at once: one send and a lookup in each of the four attempts. Never accepted:
-        // a send in each attempt and no lookup.
-        for (answers, sends, lookups) in [(vec![], 1, 4), (vec![Status::Prepared; 4], 4, 0)] {
-            let (runtime, chain, step) = owner_run(
-                Chain {
-                    owner_answers: answers,
-                    ..Chain::default()
-                },
-                100,
-            );
-            let error = submit(&runtime, &chain, &step, 10).0.unwrap_err();
-            assert!(
-                error.message.contains("has no terminal result yet"),
-                "{error:?}"
-            );
-            assert!(error.message.contains(&hex(&[9; 32])), "{error:?}");
-            let seen = chain.lock().unwrap();
-            assert_eq!((seen.owner_sends, seen.owner_lookups), (sends, lookups));
+    impl OwnerStepJournal for StepJournal {
+        fn load(&self) -> Result<Option<Vec<u8>>> {
+            self.loads.set(self.loads.get() + 1);
+            Ok(self.record.clone())
         }
-        // A poll of no attempt makes one.
-        let (runtime, chain, step) = owner_run(Chain::default(), 100);
-        let none = Poll {
-            attempts: 0,
-            interval: std::time::Duration::ZERO,
-        };
-        assert!(
-            runtime
-                .submit_owner(&step, None, |_| Ok(()), none, 10)
-                .is_err()
-        );
-        let seen = chain.lock().unwrap();
-        assert_eq!((seen.owner_sends, seen.owner_lookups), (1, 1));
+        fn save(&mut self, record: &[u8]) -> Result<()> {
+            self.saves += 1;
+            self.record = Some(record.to_vec());
+            Ok(())
+        }
     }
-    /// An uncertain send ends the call: the error names the transaction, and nothing is sent
-    /// or looked up after it. The caller looks the step up before any other send.
+    /// A pass of an owner step is the rail's: the SDK hands the journal, the step, the
+    /// installation and the clock to the rail, and gives back the rail's state, receipt and
+    /// notices unchanged. It reads no record, sends nothing and looks nothing up itself.
     #[test]
-    fn an_uncertain_send_ends_the_call() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_answers: vec![Status::SubmissionUnknown],
-                owner_receipt_after: Some(0),
-                ..Chain::default()
-            },
-            100,
-        );
-        let (result, retained) = submit(&runtime, &chain, &step, 10);
-        let error = result.unwrap_err();
+    fn a_pass_of_an_owner_step_is_the_rails_alone() {
+        let (runtime, chain, step) = owner_run(Chain::default());
+        let mut wallet = installation();
+        wallet.0.description.wallet = "wallet".into();
+        let mut journal = StepJournal::default();
+        let states: [(native::OwnerStepState, &str); 5] = [
+            (native::OwnerStepState::NotSent, "not sent"),
+            (native::OwnerStepState::Pending, "pending"),
+            (native::OwnerStepState::Lapsed, "lapsed"),
+            (native::OwnerStepState::Ended, "ended"),
+            (
+                native::OwnerStepState::Settled(owner_receipt(false)),
+                "settled",
+            ),
+        ];
+        for (n, (state, name)) in states.into_iter().enumerate() {
+            chain.lock().unwrap().owner_pass = Some(Ok(native::OwnerStepPass {
+                state,
+                warnings: if n % 2 == 0 { vec![soon()] } else { Vec::new() },
+            }));
+            let on = (n != 1).then_some(&wallet);
+            let pass = runtime
+                .run_owner_step(&mut journal, &step, on, 40 + n as u64)
+                .unwrap();
+            let answered = match &pass.state {
+                OwnerStepState::NotSent => "not sent",
+                OwnerStepState::Pending => "pending",
+                OwnerStepState::Lapsed => "lapsed",
+                OwnerStepState::Ended => "ended",
+                OwnerStepState::Settled(receipt) => {
+                    // The rail's own receipt, not one that the SDK looked up, in this crate's
+                    // carrier.
+                    assert_eq!(
+                        Receipt::from(receipt.clone()).bytes(),
+                        br#"{"status":"failed"}"#
+                    );
+                    "settled"
+                }
+            };
+            assert_eq!(answered, name);
+            assert_eq!(
+                pass.warnings,
+                if n % 2 == 0 { vec![soon()] } else { Vec::new() }
+            );
+        }
+        // The journal that the caller gave is the one that the rail read and wrote.
+        assert_eq!((journal.loads.get(), journal.saves), (5, 5));
+        assert_eq!(journal.record.as_deref(), Some(&b"the rail's record"[..]));
+        let seen = chain.lock().unwrap();
+        // Five passes carried the step's own packet, and the SDK made no other call of the rail.
+        assert_eq!(seen.owner_packets, vec![r#"{"expires":100}"#; 5]);
+        assert!(seen.owner_checked_at.is_empty() && seen.owner_sent_at.is_empty());
+        let wallet = Some("wallet".to_owned());
+        let record = Some(b"the rail's record".to_vec());
         assert_eq!(
-            error.message,
-            format!(
-                "Transaction {} result is unknown (Uncertain native broadcast); look it up again before any replacement",
-                hex(&[9; 32])
-            )
+            seen.owner_passes,
+            [
+                (wallet.clone(), 40, None),
+                (None, 41, record.clone()),
+                (wallet.clone(), 42, record.clone()),
+                (wallet.clone(), 43, record.clone()),
+                (wallet, 44, record),
+            ]
         );
-        assert!(error.config);
-        let seen = chain.lock().unwrap();
-        assert_eq!((retained, seen.owner_sends, seen.owner_lookups), (1, 1, 0));
     }
-    /// A lookup that fails ends the call and sends nothing more, after an accepted send and for
-    /// a step at its bound. The error names the transaction and keeps the failure's kind, code,
-    /// status and details.
+    /// An error of a pass is the rail's error, whole: its kind, its code and its details. The
+    /// SDK adds no lookup and no send after it.
     #[test]
-    fn a_lookup_that_fails_ends_the_call_with_its_own_failure() {
-        let busy = crate::error::Error::refused(503, "lookup_unavailable", "busy")
-            .with_details(serde_json::json!({"reason": "busy"}));
-        for (now, sends, failure) in [
-            (10, 1, crate::error::Error::uncertain("no answer")),
-            (10, 1, busy.clone()),
-            // At its bound the step is not sent, and its lookup fails.
-            (99, 0, busy),
+    fn an_error_of_a_pass_is_the_rails_error() {
+        let (runtime, chain, step) = owner_run(Chain::default());
+        let mut journal = StepJournal::default();
+        for error in [
+            crate::error::Error::coded(OWNER_TRANSACTION_EXPIRED, "The step is past its bound"),
+            crate::error::Error::uncertain("The lookup got no answer")
+                .with_details(serde_json::json!({ "ledger": 7 })),
+            crate::error::Error::unsupported("This rail does not run an owner step"),
         ] {
-            let (runtime, chain, step) = owner_run(
-                Chain {
-                    owner_lookup_fails: Some(failure.clone()),
-                    ..Chain::default()
-                },
-                100,
-            );
-            let error = submit(&runtime, &chain, &step, now).0.unwrap_err();
-            assert_eq!(
-                error.message,
-                format!(
-                    "Transaction {} result is unknown ({}); look it up again before any replacement",
-                    hex(&[9; 32]),
-                    failure.message
-                )
-            );
-            assert_eq!(
-                (error.code, error.status, &error.api_code, &error.details),
-                (
-                    failure.code,
-                    failure.status,
-                    &failure.api_code,
-                    &failure.details
-                )
-            );
-            // The first lookup that fails ends the call: no other lookup or send follows.
-            let seen = chain.lock().unwrap();
-            assert_eq!((seen.owner_sends, seen.owner_failed_lookups), (sends, 1));
-        }
-        assert_eq!(crate::error::Error::uncertain("").code, UNCERTAIN);
-    }
-    /// A step that the caller could not retain is not sent: the call ends with the caller's
-    /// error.
-    #[test]
-    fn a_step_that_is_not_retained_is_not_sent() {
-        let (runtime, chain, step) = owner_run(Chain::default(), 100);
-        let error = runtime
-            .submit_owner(
-                &step,
-                None,
-                |_| Err(crate::error::Error::config("The store is full")),
-                OWNER_POLL,
-                10,
-            )
-            .unwrap_err();
-        assert_eq!(error.message, "The store is full");
-        let seen = chain.lock().unwrap();
-        assert_eq!((seen.owner_sends, seen.owner_lookups), (0, 0));
-    }
-    /// A send that the network rejects is the rail's error: the step was retained, and nothing
-    /// is sent or looked up after it.
-    #[test]
-    fn a_rejected_send_is_the_rails_error() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_rejected: true,
-                ..Chain::default()
-            },
-            100,
-        );
-        let (result, retained) = submit(&runtime, &chain, &step, 10);
-        assert_eq!(result.unwrap_err().message, "The network rejected the send");
-        let seen = chain.lock().unwrap();
-        assert_eq!((retained, seen.owner_sends, seen.owner_lookups), (1, 1, 0));
-    }
-    /// A step at or past its time bound is never retained or sent: only its receipt answers,
-    /// and without one its result stays unknown. The caller's `now` is a whole second read
-    /// before the call, so the last second before the bound is past it too.
-    #[test]
-    fn a_step_past_its_time_bound_is_never_sent() {
-        for now in [9, 10, 11] {
-            let (runtime, chain, step) = owner_run(
-                Chain {
-                    owner_receipt_after: Some(0),
-                    ..Chain::default()
-                },
-                10,
-            );
-            let (receipt, retained) = submit(&runtime, &chain, &step, now);
-            assert_eq!(receipt.unwrap().info().unwrap().status, Status::Confirmed);
-            assert_eq!((retained, chain.lock().unwrap().owner_sends), (0, 0));
-            let (runtime, chain, step) = owner_run(Chain::default(), 10);
-            let error = submit(&runtime, &chain, &step, now).0.unwrap_err();
-            assert_eq!(error.code, UNCERTAIN, "{now}");
-            assert_eq!(chain.lock().unwrap().owner_sends, 0);
-        }
-        // Two seconds before the bound the step is sent.
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_receipt_after: Some(0),
-                ..Chain::default()
-            },
-            10,
-        );
-        submit(&runtime, &chain, &step, 8).0.unwrap();
-        assert_eq!(chain.lock().unwrap().owner_sent_at, [9]);
-    }
-    /// A step that the rail refuses, as a funding of a lapsed wallet, is neither retained nor
-    /// sent, and the refusal keeps its code.
-    #[test]
-    fn a_refused_step_is_neither_retained_nor_sent() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_refusal: Some(native::CONTRACT_EXPIRED),
-                ..Chain::default()
-            },
-            100,
-        );
-        let (result, retained) = submit(&runtime, &chain, &step, 10);
-        assert_eq!(
-            result.unwrap_err().api_code.as_deref(),
-            Some(native::CONTRACT_EXPIRED)
-        );
-        assert_eq!((retained, chain.lock().unwrap().owner_sends), (0, 0));
-    }
-    /// Each attempt is checked at its own clock: a step whose cutoff passes while the call
-    /// waits is not sent again, and answers as a step past its bound.
-    #[test]
-    fn a_later_attempt_is_checked_at_its_own_clock() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_answers: vec![Status::Prepared; 3],
-                ..Chain::default()
-            },
-            12,
-        );
-        let error = runtime
-            .submit_owner(
-                &step,
-                None,
-                |_| Ok(()),
-                Poll {
-                    attempts: 3,
-                    interval: std::time::Duration::from_millis(1_050),
-                },
-                10,
-            )
-            .unwrap_err();
-        assert_eq!(error.code, UNCERTAIN);
-        let seen = chain.lock().unwrap();
-        assert_eq!(
-            (&seen.owner_sent_at[..], seen.owner_lookups),
-            (&[11][..], 1)
-        );
-        // The second check came a second or more after the first.
-        assert!(seen.owner_checked_at.last().is_some_and(|at| *at >= 12));
-    }
-    /// The installation `wallet`.
-    fn installed(wallet: &str) -> Installation {
-        let mut installation = installation();
-        installation.0.description.wallet = wallet.into();
-        installation
-    }
-    /// Every check and every send of the polling form carries the step's installation, and a
-    /// refusal for this attempt is the rail's error: nothing is retained or sent.
-    #[test]
-    fn the_polling_form_carries_the_installation_at_every_check_and_send() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_answers: vec![Status::Prepared; 2],
-                owner_receipt_after: Some(0),
-                ..Chain::default()
-            },
-            100,
-        );
-        let wallet = installed("wallet");
-        runtime
-            .submit_owner(&step, Some(&wallet), |_| Ok(()), OWNER_POLL, 10)
-            .unwrap();
-        let seen = chain.lock().unwrap();
-        // The first check, and three sends with the check of each.
-        assert_eq!(seen.owner_sends, 3);
-        assert_eq!(seen.owner_checked_on, vec![Some("wallet".to_owned()); 4]);
-        drop(seen);
-        for unanswered in [false, true] {
-            let (runtime, chain, step) = owner_run(
-                Chain {
-                    owner_refusal: (!unanswered).then_some(native::CONTRACT_EXPIRED),
-                    owner_check_unanswered: unanswered,
-                    ..Chain::default()
-                },
-                100,
-            );
-            let retained = std::cell::Cell::new(false);
-            let error = runtime
-                .submit_owner(
-                    &step,
-                    Some(&wallet),
-                    |_| {
-                        retained.set(true);
-                        Ok(())
-                    },
-                    OWNER_POLL,
-                    10,
-                )
-                .unwrap_err();
-            if unanswered {
-                assert_eq!((error.code, error.api_code), (UNCERTAIN, None));
-            } else {
-                assert_eq!(error.api_code.as_deref(), Some(native::CONTRACT_EXPIRED));
-            }
-            let seen = chain.lock().unwrap();
-            assert_eq!(
-                (retained.get(), seen.owner_sends, seen.owner_lookups),
-                (false, 0, 0)
-            );
-        }
-    }
-    fn journaled(journal: &MemoryOwnerSteps) -> (Status, bool) {
-        let record = journal.load(&[9; 32]).unwrap().unwrap();
-        (record.status, record.closed)
-    }
-    /// The journal form: a step is recorded before it leaves and looked up before it is sent
-    /// again. After an uncertain send it is sent again while the lookup stays inconclusive. A
-    /// step that the network accepted waits for its receipt and is sent again only when the
-    /// rail shows that nothing of it is pending. Its receipt ends it.
-    #[test]
-    fn the_journal_form_looks_up_a_sent_step_before_it_sends_it_again() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_answers: vec![Status::SubmissionUnknown],
-                ..Chain::default()
-            },
-            100,
-        );
-        let mut journal = MemoryOwnerSteps::default();
-        let pass = |journal: &mut MemoryOwnerSteps, now| {
-            let status = runtime
-                .submit_owner_step(journal, &step, None, now)
-                .unwrap();
-            let seen = chain.lock().unwrap();
-            (status, seen.owner_sends, seen.owner_lookups)
-        };
-        assert_eq!(pass(&mut journal, 10), (Status::SubmissionUnknown, 1, 0));
-        assert_eq!(journaled(&journal), (Status::SubmissionUnknown, false));
-        // The lookup stays inconclusive, and the rail still accepts it: sent again.
-        assert_eq!(pass(&mut journal, 11), (Status::Submitted, 2, 1));
-        // The network accepted it: an inconclusive lookup sends nothing.
-        assert_eq!(pass(&mut journal, 12), (Status::Submitted, 2, 2));
-        // The network holds it pending: not sent again.
-        chain.lock().unwrap().owner_held = true;
-        assert_eq!(pass(&mut journal, 13), (Status::Submitted, 2, 3));
-        // The rail shows that nothing of it is pending: sent again.
-        chain.lock().unwrap().owner_held = false;
-        chain.lock().unwrap().owner_dropped = true;
-        assert_eq!(pass(&mut journal, 14), (Status::Submitted, 3, 4));
-        assert_eq!(chain.lock().unwrap().owner_sent_at, [11, 12, 15]);
-        // Its receipt ends it, and the journal keeps the final status with no other lookup.
-        chain.lock().unwrap().owner_receipt_after = Some(0);
-        assert_eq!(pass(&mut journal, 15), (Status::Confirmed, 3, 5));
-        assert_eq!(pass(&mut journal, 16), (Status::Confirmed, 3, 5));
-        // Other bytes under the same identity are refused.
-        let other = OwnerSigned(
-            native::Packet::new(
-                NETWORK,
-                &serde_json::json!({"expires": 100, "other": 1}),
-                &PACKETS,
-            )
-            .unwrap(),
-        );
-        assert!(
-            runtime
-                .submit_owner_step(&mut journal, &other, None, 17)
-                .is_err()
-        );
-    }
-    /// After an uncertain send, a step that the network holds is not sent again: the journal
-    /// records it as accepted, and it waits for its receipt.
-    #[test]
-    fn a_possibly_sent_step_that_the_network_holds_is_not_sent_again() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_answers: vec![Status::SubmissionUnknown],
-                ..Chain::default()
-            },
-            100,
-        );
-        let mut journal = MemoryOwnerSteps::default();
-        let mut pass = |now| runtime.submit_owner_step(&mut journal, &step, None, now);
-        assert_eq!(pass(10).unwrap(), Status::SubmissionUnknown);
-        chain.lock().unwrap().owner_held = true;
-        assert_eq!(pass(11).unwrap(), Status::Submitted);
-        // The lookup then finds nothing: an accepted step still waits.
-        chain.lock().unwrap().owner_held = false;
-        assert_eq!(pass(12).unwrap(), Status::Submitted);
-        assert_eq!(journaled(&journal), (Status::Submitted, false));
-        let seen = chain.lock().unwrap();
-        assert_eq!((seen.owner_sends, seen.owner_lookups), (1, 2));
-    }
-    /// The journal binds a step to its installation: every check and every send carries it, and
-    /// a call for the same step with another installation, or with none, is refused before
-    /// anything is read or sent.
-    #[test]
-    fn the_journal_form_binds_a_step_to_its_installation() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_answers: vec![Status::SubmissionUnknown],
-                ..Chain::default()
-            },
-            100,
-        );
-        let (wallet, other) = (installed("wallet"), installed("other"));
-        let mut journal = MemoryOwnerSteps::default();
-        for now in [10, 11] {
-            runtime
-                .submit_owner_step(&mut journal, &step, Some(&wallet), now)
-                .unwrap();
-        }
-        let record = journal.load(&[9; 32]).unwrap().unwrap();
-        assert_eq!(record.wallet.as_deref(), Some("wallet"));
-        let seen = chain.lock().unwrap();
-        assert_eq!(seen.owner_sends, 2);
-        // The check before each send, and the check of each send.
-        assert_eq!(seen.owner_checked_on, vec![Some("wallet".to_owned()); 4]);
-        let calls = (seen.owner_packets.len(), seen.owner_lookups);
-        drop(seen);
-        for on in [Some(&other), None] {
-            let error = runtime
-                .submit_owner_step(&mut journal, &step, on, 12)
+            chain.lock().unwrap().owner_pass = Some(Err(error.clone()));
+            let refused = runtime
+                .run_owner_step(&mut journal, &step, None, 9)
+                .map(|pass| pass.warnings)
                 .unwrap_err();
             assert_eq!(
-                error.message,
-                "Owner step identity already binds another installation"
+                (refused.code, &refused.api_code, &refused.message),
+                (error.code, &error.api_code, &error.message)
             );
+            assert_eq!(refused.detail("ledger"), error.detail("ledger"));
         }
+        assert_eq!(journal.saves, 0);
         let seen = chain.lock().unwrap();
-        assert_eq!((seen.owner_packets.len(), seen.owner_lookups), calls);
-        drop(seen);
-        // The store itself refuses a record of the step under another installation.
-        let mut moved = record.clone();
-        moved.wallet = None;
-        assert!(journal.record(&[9; 32], &moved).is_err());
-        journal.record(&[9; 32], &record).unwrap();
+        assert_eq!(seen.owner_packets.len(), 3);
+        assert!(seen.owner_checked_at.is_empty() && seen.owner_sent_at.is_empty());
     }
-    /// A refusal for this attempt and a check without an answer change nothing in the journal:
-    /// a step that was never sent leaves no record, a possibly sent step stays possibly sent
-    /// and open, nothing is sent, and a later call sends once the check passes.
+    /// The notices of a wallet are the rail's, unchanged, for the installation that the caller
+    /// named; a read that fails is that error.
     #[test]
-    fn a_refusal_for_this_attempt_changes_nothing_in_the_journal() {
-        for unanswered in [false, true] {
-            let refuse = |chain: &Arc<Mutex<Chain>>, refused: bool| {
-                let mut chain = chain.lock().unwrap();
-                chain.owner_refusal = (refused && !unanswered).then_some(native::CONTRACT_EXPIRED);
-                chain.owner_check_unanswered = refused && unanswered;
-            };
-            let refused = |error: crate::error::Error| {
-                if unanswered {
-                    assert_eq!((error.code, error.api_code), (UNCERTAIN, None));
-                } else {
-                    assert_eq!(error.api_code.as_deref(), Some(native::CONTRACT_EXPIRED));
-                }
-            };
-            let (runtime, chain, step) = owner_run(
-                Chain {
-                    owner_answers: vec![Status::SubmissionUnknown],
-                    ..Chain::default()
-                },
-                100,
-            );
-            let wallet = installed("wallet");
-            let mut journal = MemoryOwnerSteps::default();
-            let mut pass = |now| runtime.submit_owner_step(&mut journal, &step, Some(&wallet), now);
-            // Never sent: the refusal, and no record.
-            refuse(&chain, true);
-            refused(pass(10).unwrap_err());
-            refuse(&chain, false);
-            assert_eq!(pass(11).unwrap(), Status::SubmissionUnknown);
-            // Possibly sent: the refusal, after its lookup, and the record stays.
-            refuse(&chain, true);
-            refused(pass(12).unwrap_err());
-            let seen = chain.lock().unwrap();
-            assert_eq!((seen.owner_sends, seen.owner_lookups), (1, 1));
-            drop(seen);
-            refuse(&chain, false);
-            assert_eq!(pass(13).unwrap(), Status::Submitted);
-            assert_eq!(chain.lock().unwrap().owner_sends, 2);
-            assert_eq!(journaled(&journal), (Status::Submitted, false));
-        }
-        // A never-sent step that is refused leaves no record.
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_refusal: Some(native::CONTRACT_EXPIRED),
-                ..Chain::default()
-            },
-            100,
-        );
-        let mut journal = MemoryOwnerSteps::default();
-        assert!(
-            runtime
-                .submit_owner_step(&mut journal, &step, None, 10)
-                .is_err()
-        );
-        assert!(journal.load(&[9; 32]).unwrap().is_none());
-        assert_eq!(chain.lock().unwrap().owner_sends, 0);
-    }
-    /// The cutoff is final. A possibly sent step that reaches it is closed before any lookup,
-    /// also when that lookup fails, and is never sent again, also at an earlier clock later and
-    /// when the rail then shows nothing pending; its receipt is still looked up. A step that
-    /// was never sent returns the rail's refusal and leaves no record.
-    #[test]
-    fn a_step_that_reached_its_cutoff_is_never_sent_again() {
-        for accepted in [false, true] {
-            let (status, answers) = if accepted {
-                (Status::Submitted, vec![])
-            } else {
-                (Status::SubmissionUnknown, vec![Status::SubmissionUnknown])
-            };
-            let (runtime, chain, step) = owner_run(
-                Chain {
-                    owner_answers: answers,
-                    ..Chain::default()
-                },
-                100,
-            );
-            let mut journal = MemoryOwnerSteps::default();
-            let mut pass = |now| runtime.submit_owner_step(&mut journal, &step, None, now);
-            assert_eq!(pass(10).unwrap(), status.clone());
-            // The second before the bound is the cutoff by the caller's clock.
-            chain.lock().unwrap().owner_lookup_fails =
-                Some(crate::error::Error::uncertain("no answer"));
-            assert!(pass(99).is_err());
-            chain.lock().unwrap().owner_lookup_fails = None;
-            chain.lock().unwrap().owner_dropped = true;
-            let (lookups, held) = {
-                let seen = chain.lock().unwrap();
-                (seen.owner_lookups, seen.owner_status_lookups)
-            };
-            assert_eq!(pass(12).unwrap(), status.clone());
-            let seen = chain.lock().unwrap();
-            assert_eq!((seen.owner_sends, seen.owner_lookups), (1, lookups + 1));
-            // A closed step is looked up for its receipt only.
-            assert_eq!(seen.owner_status_lookups, held);
-            drop(seen);
-            assert_eq!(journaled(&journal), (status, true));
-            // Its receipt ends a closed step.
-            chain.lock().unwrap().owner_receipt_after = Some(0);
-            assert_eq!(
-                runtime
-                    .submit_owner_step(&mut journal, &step, None, 13)
-                    .unwrap(),
-                Status::Confirmed
-            );
-        }
-        let (runtime, chain, step) = owner_run(Chain::default(), 100);
-        let mut journal = MemoryOwnerSteps::default();
-        let error = runtime
-            .submit_owner_step(&mut journal, &step, None, 99)
-            .unwrap_err();
-        assert_eq!(error.api_code.as_deref(), Some(OWNER_TRANSACTION_EXPIRED));
-        assert!(journal.load(&[9; 32]).unwrap().is_none());
-        assert_eq!(chain.lock().unwrap().owner_sends, 0);
-    }
-    /// The answer of a send speaks for that send only. A first send that the network did not
-    /// accept leaves nothing pending, and the next call sends without a lookup. A step that was
-    /// possibly sent before stays so when a later send is not accepted or is rejected, and is
-    /// looked up again. A lookup that fails sends nothing and changes nothing.
-    #[test]
-    fn the_answer_of_a_send_speaks_for_that_send_only() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_answers: vec![
-                    Status::Prepared,
-                    Status::SubmissionUnknown,
-                    Status::Prepared,
-                ],
-                ..Chain::default()
-            },
-            100,
-        );
-        let mut journal = MemoryOwnerSteps::default();
-        let mut pass = |now| runtime.submit_owner_step(&mut journal, &step, None, now);
-        assert_eq!(pass(10).unwrap(), Status::Prepared);
-        assert_eq!(pass(11).unwrap(), Status::SubmissionUnknown);
-        assert_eq!(chain.lock().unwrap().owner_lookups, 0);
-        assert_eq!(pass(12).unwrap(), Status::SubmissionUnknown);
-        let seen = chain.lock().unwrap();
-        assert_eq!((seen.owner_sends, seen.owner_lookups), (3, 1));
-        drop(seen);
-        // A rejected send after an uncertain one: the rail's error, and still possibly sent.
-        chain.lock().unwrap().owner_rejected = true;
-        assert_eq!(
-            pass(13).unwrap_err().message,
-            "The network rejected the send"
-        );
-        assert_eq!(chain.lock().unwrap().owner_sends, 4);
-        // A lookup of the receipt or of the network's hold that fails sends nothing.
-        chain.lock().unwrap().owner_status_fails = true;
-        assert!(pass(14).is_err());
-        chain.lock().unwrap().owner_status_fails = false;
-        chain.lock().unwrap().owner_lookup_fails =
-            Some(crate::error::Error::uncertain("no answer"));
-        assert!(pass(15).is_err());
-        assert_eq!(chain.lock().unwrap().owner_sends, 4);
-        assert_eq!(journaled(&journal), (Status::SubmissionUnknown, false));
-        // The receipt of a failed transaction ends the step as failed.
-        let mut seen = chain.lock().unwrap();
-        seen.owner_lookup_fails = None;
-        seen.owner_receipt_failed = true;
-        seen.owner_receipt_after = Some(0);
-        drop(seen);
-        assert_eq!(
-            runtime
-                .submit_owner_step(&mut journal, &step, None, 16)
-                .unwrap(),
-            Status::Failed
-        );
-        assert_eq!(journaled(&journal), (Status::Failed, false));
-    }
-    /// A first send that the network rejects leaves the step as not sent: at its cutoff it
-    /// returns the rail's refusal and is not closed as a possibly sent step.
-    #[test]
-    fn a_rejected_first_send_leaves_the_step_not_sent() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_rejected: true,
-                ..Chain::default()
-            },
-            100,
-        );
-        let mut journal = MemoryOwnerSteps::default();
-        let error = runtime
-            .submit_owner_step(&mut journal, &step, None, 10)
-            .unwrap_err();
-        assert_eq!(error.message, "The network rejected the send");
-        assert_eq!(journaled(&journal), (Status::Prepared, false));
-        let error = runtime
-            .submit_owner_step(&mut journal, &step, None, 99)
-            .unwrap_err();
-        assert_eq!(error.api_code.as_deref(), Some(OWNER_TRANSACTION_EXPIRED));
-        assert_eq!(journaled(&journal), (Status::Prepared, false));
-        let seen = chain.lock().unwrap();
-        assert_eq!((seen.owner_sends, seen.owner_lookups), (1, 0));
-    }
-    /// The journal form reads its clock after each lookup, since a lookup takes time: a
-    /// possibly sent step whose cutoff passes during a lookup of its receipt, also one that
-    /// fails, or during a lookup of what the network holds, is closed and not sent. At its
-    /// cutoff no answer of that lookup clears it, and no later call with an earlier clock sends
-    /// it.
-    #[test]
-    fn a_step_whose_cutoff_passes_during_a_lookup_is_closed() {
-        let slow = std::time::Duration::from_millis(1_050);
-        // The receipt lookup is slow and answers nothing; it is slow and fails; the lookup of
-        // the network's hold is slow and shows nothing pending.
-        for case in 0..3 {
-            let (runtime, chain, step) = owner_run(
-                Chain {
-                    owner_answers: vec![Status::SubmissionUnknown],
-                    ..Chain::default()
-                },
-                12,
-            );
-            let mut journal = MemoryOwnerSteps::default();
-            let mut pass = |now| runtime.submit_owner_step(&mut journal, &step, None, now);
-            assert_eq!(pass(9).unwrap(), Status::SubmissionUnknown);
-            {
-                let mut chain = chain.lock().unwrap();
-                match case {
-                    0 => chain.owner_lookup_time = slow,
-                    1 => {
-                        chain.owner_lookup_time = slow;
-                        chain.owner_lookup_fails =
-                            Some(crate::error::Error::uncertain("no answer"));
-                    }
-                    _ => {
-                        chain.owner_status_time = slow;
-                        chain.owner_dropped = true;
-                    }
-                }
-            }
-            // The call begins at clock 11, before the cutoff 12, and reaches it in the lookup.
-            let answer = pass(10);
-            if case == 1 {
-                assert!(answer.is_err());
-            } else {
-                assert_eq!(answer.unwrap(), Status::SubmissionUnknown, "{case}");
-            }
-            // A later call with an earlier clock, quick lookups and nothing pending: not sent.
-            {
-                let mut chain = chain.lock().unwrap();
-                chain.owner_lookup_time = std::time::Duration::ZERO;
-                chain.owner_status_time = std::time::Duration::ZERO;
-                chain.owner_lookup_fails = None;
-                chain.owner_dropped = true;
-            }
-            assert_eq!(pass(5).unwrap(), Status::SubmissionUnknown, "{case}");
-            assert_eq!(
-                journaled(&journal),
-                (Status::SubmissionUnknown, true),
-                "{case}"
-            );
-            let seen = chain.lock().unwrap();
-            // The one send of the first call, and its two checks: no check came after.
-            assert_eq!(seen.owner_sent_at, [10], "{case}");
-            assert_eq!(seen.owner_checked_at, [10, 10], "{case}");
-        }
-    }
-    /// A send takes time too: a step whose cutoff passes during its send is closed with the
-    /// send's own answer, and no later call sends it again.
-    #[test]
-    fn a_step_whose_cutoff_passes_during_its_send_is_closed() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_answers: vec![Status::SubmissionUnknown],
-                owner_send_time: std::time::Duration::from_millis(1_050),
-                ..Chain::default()
-            },
-            12,
-        );
-        let mut journal = MemoryOwnerSteps::default();
-        let mut pass = |now| runtime.submit_owner_step(&mut journal, &step, None, now);
-        assert_eq!(pass(10).unwrap(), Status::SubmissionUnknown);
-        chain.lock().unwrap().owner_send_time = std::time::Duration::ZERO;
-        assert_eq!(pass(5).unwrap(), Status::SubmissionUnknown);
-        assert_eq!(journaled(&journal), (Status::SubmissionUnknown, true));
-        assert_eq!(chain.lock().unwrap().owner_sends, 1);
-    }
-    /// A refusal for this attempt that comes from the send's own check, after the step was
-    /// recorded as possibly sent, sends nothing: a step that was never sent before is recorded
-    /// as not sent, and the next call sends it with no lookup.
-    #[test]
-    fn a_first_send_that_its_own_check_refuses_leaves_the_step_not_sent() {
-        let (runtime, chain, step) = owner_run(
-            Chain {
-                owner_refusal: Some(native::CONTRACT_EXPIRED),
-                // The check before the record passes; the check of the send refuses.
-                owner_checks_before_refusal: 1,
-                ..Chain::default()
-            },
-            100,
-        );
-        let mut journal = MemoryOwnerSteps::default();
-        let error = runtime
-            .submit_owner_step(&mut journal, &step, None, 10)
-            .unwrap_err();
-        assert_eq!(error.api_code.as_deref(), Some(native::CONTRACT_EXPIRED));
-        assert_eq!(journaled(&journal), (Status::Prepared, false));
-        assert_eq!(chain.lock().unwrap().owner_sends, 0);
-        chain.lock().unwrap().owner_refusal = None;
-        assert_eq!(
-            runtime
-                .submit_owner_step(&mut journal, &step, None, 11)
-                .unwrap(),
-            Status::Submitted
-        );
-        let seen = chain.lock().unwrap();
-        assert_eq!((seen.owner_sends, seen.owner_lookups), (1, 0));
-    }
-    /// The journal in memory keeps what is final: a closed record is not reopened and the
-    /// status of a receipt is not replaced, also by a copy of the record that was read before.
-    #[test]
-    fn the_memory_journal_never_reopens_a_final_record() {
-        let (_, _, step) = owner_run(Chain::default(), 100);
-        let record = |status, closed| OwnerStepRecord {
-            step: step.clone(),
-            wallet: None,
-            status,
-            closed,
-        };
-        let id = [9u8; 32];
-        let mut journal = MemoryOwnerSteps::default();
-        let open = record(Status::SubmissionUnknown, false);
-        journal.record(&id, &open).unwrap();
-        journal
-            .record(&id, &record(Status::SubmissionUnknown, true))
-            .unwrap();
-        // The earlier copy would reopen the step.
-        assert!(journal.record(&id, &open).is_err());
-        assert_eq!(journaled(&journal), (Status::SubmissionUnknown, true));
-        // A closed step still takes its receipt, and the receipt's status then stays.
-        journal.record(&id, &record(Status::Failed, true)).unwrap();
-        for other in [Status::Confirmed, Status::Submitted, Status::Prepared] {
-            assert!(journal.record(&id, &record(other, true)).is_err());
-        }
-        journal.record(&id, &record(Status::Failed, true)).unwrap();
-        assert_eq!(journaled(&journal), (Status::Failed, true));
-    }
-    /// A journal write that fails ends the call with that failure: a step is not sent before
-    /// its record as possibly sent is kept.
-    #[test]
-    fn a_step_whose_record_is_not_kept_is_not_sent() {
-        struct Full;
-        impl OwnerStepStore for Full {
-            fn load(&self, _: &[u8]) -> Result<Option<OwnerStepRecord>> {
-                Ok(None)
-            }
-            fn record(&mut self, _: &[u8], _: &OwnerStepRecord) -> Result<()> {
-                Err(crate::error::Error::config("The store is full"))
-            }
-        }
-        let (runtime, chain, step) = owner_run(Chain::default(), 100);
-        let error = runtime
-            .submit_owner_step(&mut Full, &step, None, 10)
-            .unwrap_err();
-        assert_eq!(error.message, "The store is full");
-        assert_eq!(chain.lock().unwrap().owner_sends, 0);
+    fn the_notices_of_a_wallet_are_the_rails() {
+        let (runtime, chain, _) = owner_run(Chain::default());
+        let mut wallet = installation();
+        wallet.0.description.wallet = "wallet".into();
+        assert_eq!(runtime.owner_warnings(&wallet).unwrap(), [soon()]);
+        chain.lock().unwrap().owner_warning_fails =
+            Some(crate::error::Error::uncertain("The read got no answer"));
+        let failed = runtime.owner_warnings(&wallet).unwrap_err();
+        assert_eq!(failed.message, "The read got no answer");
+        assert_eq!(chain.lock().unwrap().owner_warned, ["wallet", "wallet"]);
     }
     /// The owner-step wrappers pass each argument to the rail and its answer back.
     #[test]
     fn the_owner_step_wrappers_pass_through_to_the_rail() {
-        let (runtime, chain, step) = owner_run(Chain::default(), 100);
+        let (runtime, chain, step) = owner_run(Chain::default());
         let mut wallet = installation();
         wallet.0.description.wallet = "wallet".into();
         runtime
@@ -3400,7 +2358,7 @@ mod code_transactions {
         assert!(!runtime.owner_step_lapsed(&step, 41).unwrap());
         chain.lock().unwrap().owner_held = false;
         assert!(runtime.owner_step_lapsed(&step, 42).unwrap());
-        assert!(runtime.wallet_closed(&wallet).unwrap());
+        assert_eq!(runtime.wallet_closed(&wallet, 77).unwrap(), Some(78));
         let close = runtime.prepare_close(&wallet, 55, 66).unwrap();
         assert_eq!(close.0.document().get(), r#"{"close":1}"#);
         let info = step.info().unwrap();
@@ -3418,7 +2376,7 @@ mod code_transactions {
         assert_eq!(seen.owner_checked_on, [wallet.clone(), wallet, None]);
         assert_eq!(seen.owner_sent_at, [8]);
         assert_eq!(seen.owner_lapse_since, [41, 42]);
-        assert_eq!(seen.owner_closed_wallets, ["wallet"]);
+        assert_eq!(seen.owner_closed_wallets, [("wallet".to_owned(), 77)]);
         assert_eq!(seen.owner_closes, [("wallet".to_owned(), 55, 66)]);
     }
     /// `settle_receipt` and `expense` pass each of the caller's inputs to the rail, in its own

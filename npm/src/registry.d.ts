@@ -1,4 +1,4 @@
-import type {OwnerChain, OwnerStep as CoreOwnerStep, PolicyValue as ParamValue, ReviewedPolicy} from '@allowit/core';
+import type {OwnerChain, OwnerIntent, OwnerStep as CoreOwnerStep, PolicyValue as ParamValue, ReviewedPolicy} from '@allowit/core';
 import type {
   WalletKindId,
   WalletKindInfo,
@@ -145,15 +145,28 @@ export interface OwnerReceipt {
   transactionHash: string;
   ledger?: number;
 }
+/**
+ * Shows one step in the `owner-sign` element and resolves with the exact signed payload. `intent` is what the owner
+ * asked for with a step that signs a transaction, built by the workflow from its own inputs; the host passes it to the
+ * element as `data.intent`, and the rail refuses a step that differs before the wallet opens. A message approval has
+ * none: the workflow checks its fields itself.
+ */
+export type OwnerSign = (step: OwnerStep, intent?: OwnerIntent) => Promise<string>;
 export interface InstallAndFundInput {
   ask: OwnerAsk;
-  /** Shows one step in the `owner-sign` element and resolves with the exact signed payload. */
-  sign: (step: OwnerStep) => Promise<string>;
+  sign: OwnerSign;
   journal: OwnerJournal;
   key: string;
   policyId: string;
+  /** The signed-in owner account. Every transaction step is compared with it; without it none is signed. */
+  owner: string;
   agent: string;
   amount: string;
+  /**
+   * The identifier of the policy's installation, as the policy's own record names it. A rail whose wallet address
+   * follows from the owner's account and this identifier signs no step on another wallet.
+   */
+  installation?: string;
   /**
    * The policy that the owner reviewed: its exact source and every value, and its ordered rules and tier when the host
    * shows them. A rail whose deployment ends with an approval of the whole policy signs only this policy. `asset` is
@@ -181,12 +194,17 @@ export interface InstallAndFundInput {
 export type {ParamValue};
 export interface UpdateParamsInput {
   ask: OwnerAsk;
-  /** Shows one step in the `owner-sign` element and resolves with the exact signed payload. */
-  sign: (step: OwnerStep) => Promise<string>;
+  sign: OwnerSign;
   journal: OwnerJournal;
   /** One journal key per change: a confirmed change is never prepared or signed again under its key. */
   key: string;
   policyId: string;
+  /** The signed-in owner account. A change that signs a transaction is compared with it; without it none is signed. */
+  owner: string;
+  /** The wallet kind and the agent's key of the installed policy, and its installation's identifier. */
+  walletKind: WalletKindId;
+  agent?: string;
+  installation?: string;
   /** Each changed param with its complete new typed value. */
   params: Record<string, ParamValue>;
   /** The configuration revision that the owner reviewed, when the host shows one. */
@@ -212,7 +230,12 @@ export type OwnerFlowCode =
   | 'revision_changed'
   | 'asset_mismatch'
   | 'custom_build_missing'
-  | 'custom_code_hash_mismatch';
+  | 'custom_code_hash_mismatch'
+  | 'owner_transaction_unconfirmed'
+  | 'wallet_setup_required'
+  | 'owner_account_unfunded'
+  | 'owner_balance_low'
+  | 'wallet_signing_failed';
 /** The error that `installAndFund` and `updateParams` reject with. */
 export interface OwnerFlowFailure extends Error {
   code: OwnerFlowCode | string | null;
@@ -223,7 +246,7 @@ export interface OwnerFlowFailure extends Error {
 /**
  * The rail hooks of the owner workflows: Core's contract, which the SDK runs and each rail's `ownerChain` implements.
  */
-export type {OwnerChain, TransactionRecord, ApprovalFields, PreparedKeypairSetup, SignedKeypairSetup, ReviewedPolicy, WalletAsset} from '@allowit/core';
+export type {OwnerChain, OwnerIntent, OwnerIntentAction, TransactionRecord, ApprovalFields, PreparedKeypairSetup, SignedKeypairSetup, ReviewedPolicy, WalletAsset} from '@allowit/core';
 
 export interface RailPlugin {
   readonly id: string;
@@ -255,6 +278,12 @@ export interface RailPlugin {
    * journal and their recovery rules. `network` is the canonical network id that the SDK resolved.
    */
   readonly ownerChain: OwnerChain;
+  /**
+   * True when this rail's `owner-sign` element compares every transaction step with the owner's intent (`data.intent`)
+   * before the wallet opens, and signs no transaction step without it. A host offers the owner steps of a rail only
+   * when the rail states this.
+   */
+  readonly ownerSignComparesIntent?: true;
   readonly test: {
     network: string;
     skips: Readonly<Partial<Record<Feature, string>>>;
@@ -273,7 +302,7 @@ export interface ElementData {
   'explorer-link': {network: string; kind: LinkKind; id: string; text?: string};
   amount: {network: string; asset: string; units: string};
   'wallet-sign-in': {network: string; message: string};
-  'owner-sign': {network: string; step: OwnerStep; summary: {label: string; value: string}[]};
+  'owner-sign': {network: string; step: OwnerStep; summary: {label: string; value: string}[]; intent?: OwnerIntent; owner?: string};
   /**
    * The owner's answer to a held request: the exact owner review answer message that the wallet of `owner` signs.
    * The element shows the fields of the message.
@@ -353,6 +382,10 @@ export const REVISION_CHANGED: 'revision_changed';
 export const UPDATE_PARAMS: 'update_params';
 export const ASSET_MISMATCH: 'asset_mismatch';
 export const WALLET_SETUP_REQUIRED: 'wallet_setup_required';
+export const OWNER_TRANSACTION_UNCONFIRMED: 'owner_transaction_unconfirmed';
+export const OWNER_ACCOUNT_UNFUNDED: 'owner_account_unfunded';
+export const OWNER_BALANCE_LOW: 'owner_balance_low';
+export const WALLET_SIGNING_FAILED: 'wallet_signing_failed';
 export const SET_UP_WALLET: 'set_up_wallet';
 export const APPROVE_POLICY: 'approve_policy';
 export const CUSTOM_BUILD_MISSING: 'custom_build_missing';
