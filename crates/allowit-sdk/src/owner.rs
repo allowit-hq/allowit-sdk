@@ -51,9 +51,16 @@ impl Context<'_> {
 }
 pub use allowit_core::vendor::owner::{
     Activate, Comparison, Counters, Deploy, EditParams, HostPlacement, NativePlacement,
-    NativeWalletAsset, PairedExport, Revise, Setup, StateReadback, UpdateParams, Verification,
-    WalletStep, WalletStepAction,
+    NativeWalletAsset, PairedExport, Question, Revise, Setup, StateReadback, UpdateParams,
+    Verification, WalletStep, WalletStepAction,
 };
+/// The question that the owner confirms before the rail of `network` signs `step`: what the step
+/// does on the ledger, in that rail's words. `None` keeps the host's own question, and so does a
+/// network that no rail serves. It reads nothing and signs nothing.
+pub fn question(network: &str, step: Question<'_>) -> Option<String> {
+    let network = routing::normalize(network).ok()?;
+    for_network(network).ok()?.owner().question(network, step)
+}
 pub use allowit_core::vendor::runtime::ParamsUpdate;
 pub fn deploy(cx: &Context<'_>, request: Deploy<'_>) -> Result<serde_json::Value> {
     cx.check()?;
