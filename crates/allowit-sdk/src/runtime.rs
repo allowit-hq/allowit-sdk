@@ -1509,6 +1509,7 @@ mod code_transactions {
                 counted_gas: None,
                 next_nonce: accounting.map(|a| a.nonce + 1),
                 gas_carry: carry + 1,
+                host_fee_units: None,
             })
         }
         /// The bound of a transfer, as Core states it: no conversion, its amount plus the
@@ -2413,6 +2414,7 @@ mod code_transactions {
                 counted_gas: None,
                 next_nonce: Some(5),
                 gas_carry: 8,
+                host_fee_units: None,
             }
         );
         assert_eq!(

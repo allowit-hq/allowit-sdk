@@ -148,6 +148,7 @@ mod tests {
             counted_gas: None,
             next_nonce,
             gas_carry: 0,
+            host_fee_units: None,
         }
     }
     /// An executed operation counts the rail's usage in the day of its evaluation; one whose

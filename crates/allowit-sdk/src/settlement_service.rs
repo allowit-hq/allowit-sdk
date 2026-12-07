@@ -67,13 +67,28 @@ pub fn settle(
     hook.settle(network, endpoint, signer, request, limits)
 }
 
-/// Read the ledger again for a settlement that was pending.
+/// Read the ledger again for a settlement whose outcome the host does not hold: one that was
+/// pending, or one whose request ended after the key signed. It signs nothing and takes no key.
+/// The host passes what it recorded for `request` before the signature left its key in
+/// [`settle`]: `authorization`, what [`verify`] answered before that settlement; `transaction`,
+/// the identity of what the key signed (the 32-byte hash that `Signer::sign_hash` signed, or the
+/// SHA-256 of the bytes that `Signer::sign_bytes` signed); and `signature`, the signature that
+/// the key gave for it.
 pub fn observe(
     network: &str,
     endpoint: &str,
     request: &Value,
+    authorization: &Authorization,
     transaction: &[u8; 32],
+    signature: &[u8],
 ) -> Result<Settled> {
     let (network, hook) = hook(network)?;
-    hook.observe(network, endpoint, request, transaction)
+    hook.observe(
+        network,
+        endpoint,
+        request,
+        authorization,
+        transaction,
+        signature,
+    )
 }
