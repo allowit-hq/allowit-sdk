@@ -1475,3 +1475,92 @@ test('a transaction step that the workflow cannot name for the owner is never si
     reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain), /another owner than the signed-in account/);
   assert.equal(world.prepared, 0);
 });
+
+test('a Custom creation of several owner transactions signs each as the creation and installs after the last', async () => {
+  // The service prepares the transaction that is due: the creation, then three that write the owner's values. Each
+  // confirms as `create_wallet`, and the wallet is installed after the fourth.
+  const service = need => {
+    const calls = [], state = {settled: 0, prepared: 0};
+    const ask = async (path, body) => {
+      calls.push([path, body]);
+      if (path === 'native/deploy/prepare')
+        return state.settled >= need ? {policyId, walletKind: 'custom', installed: true, installation: {wallet: 'CWALLET'}}
+          : {policyId, walletKind: 'custom', wallet: 'CWALLET', step: step('create_wallet', state.prepared++ % 9 + 1), deployment: {wasmHash: hash(9)}};
+      // The test's signed payload names its step by one digit.
+      if (path === 'native/owner/submit') return (state.settled++, confirmed(body));
+      throw new Error(path);
+    };
+    return {ask, calls, state};
+  };
+  const signed = [], intents = [], journal = journalOf(), svc = service(4);
+  const sign = async (s, intent) => (intents.push(intent), signer(signed)(s));
+  const input = {ask: svc.ask, sign, journal, key, policyId, agent, amount, walletKind: 'custom', onStep() {}, build: async () => hash(9)};
+  const result = await installAndFund(input);
+  assert.equal(result.wallet, 'CWALLET');
+  assert.deepEqual(signed, ['create_wallet', 'create_wallet', 'create_wallet', 'create_wallet']);
+  assert.deepEqual(result.receipts.map(r => r.transactionHash), [1, 2, 3, 4].map(hash));
+  // Every step is signed for the same request: the creation of the reviewed wallet with the owner's build.
+  for (const intent of intents) assert.deepEqual([intent.action, intent.walletKind, intent.amount, intent.codeHash], ['create_wallet', 'custom', amount, hash(9)]);
+  // The creation funded the wallet: no funding step follows.
+  assert.equal(svc.calls.filter(([path]) => path === 'native/owner/prepare').length, 0);
+  // A run that stops after the second transaction goes on at the third and signs nothing twice.
+  const again = [], stopped = service(4), kept = journalOf();
+  let sent = 0;
+  const failing = async (path, body) => {
+    if (path === 'native/deploy/prepare' && sent === 2 && again.length === 2) throw refusal('network_unavailable', {retry: 'same_request_id'}, 503);
+    if (path === 'native/owner/submit') sent++;
+    return stopped.ask(path, body);
+  };
+  await assert.rejects(installAndFund({...input, ask: failing, sign: signer(again), journal: kept}));
+  assert.equal(again.length, 2);
+  const resumed = await installAndFund({...input, ask: stopped.ask, sign: signer(again), journal: kept});
+  assert.equal(resumed.wallet, 'CWALLET');
+  assert.equal(again.length, 4);
+  // A service that never installs the wallet gets a bounded number of signatures, and no wallet of another kind gets
+  // more than the creation and a renewal.
+  const endless = [], never = service(Infinity);
+  await assert.rejects(installAndFund({...input, ask: never.ask, sign: signer(endless), journal: journalOf()}), error => error instanceof OwnerFlowError && error.retry);
+  assert.equal(endless.length, 10);
+  const standard = [], plain = service(Infinity);
+  await assert.rejects(installAndFund({...input, walletKind: 'standard', build: undefined, sign: signer(standard), journal: journalOf(),
+    ask: async (path, body) => ({...await plain.ask(path, body), walletKind: 'standard'})}), error => error instanceof OwnerFlowError && error.retry);
+  assert.equal(standard.length, 4);
+});
+
+test('a params update whose values the rail stages first signs each stage step for the same change, then the update', async () => {
+  const signed = [], intents = [], journal = journalOf();
+  // Two steps stage the values, the third is the update.
+  const prepare = (body, state) => ({policyId, step: step(++state.prepared <= 2 ? 'stage_params' : 'update_params', state.prepared)});
+  const {ask, calls} = updates({submit: confirmed, prepare});
+  const sign = async (s, intent) => (intents.push(intent), signer(signed)(s));
+  const input = {ask, sign, journal, key, policyId, params, expectedRevision: 3, onStep() {}};
+  const result = await updateParams(input);
+  assert.deepEqual([result.done, result.receipts.map(r => r.action)], [true, ['stage_params', 'stage_params', 'update_params']]);
+  assert.deepEqual(signed, ['stage_params', 'stage_params', 'update_params']);
+  // Each step is signed for the owner's one request: the update of the installed policy to the new values.
+  for (const intent of intents) assert.deepEqual([intent.action, intent.wallet, intent.reviewed.params], ['update_params', 'CWALLET', params]);
+  assert.equal(calls.filter(([path]) => path === 'native/owner/prepare').length, 3);
+  // The change is done under its key only after the update itself.
+  const again = await updateParams(input);
+  assert.deepEqual([again.done, again.receipts.length, signed.length], [true, 0, 3]);
+
+  // A run that stops after a stage step is not done: the next run prepares the change again and goes on.
+  const kept = journalOf(), once = [];
+  const part = updates({submit: confirmed, prepare: (body, state) => {
+    if (++state.prepared === 2) throw refusal('network_unavailable', {}, 503);
+    return {policyId, step: step(state.prepared === 1 ? 'stage_params' : 'update_params', state.prepared)};
+  }});
+  await assert.rejects(updateParams({...input, ask: part.ask, sign: signer(once), journal: kept}), error => error instanceof OwnerFlowError && error.retry);
+  assert.deepEqual(once, ['stage_params']);
+  assert.equal(kept.get(`${key}:updated`), null);
+  const rest = await updateParams({...input, ask: part.ask, sign: signer(once), journal: kept});
+  assert.deepEqual([rest.done, once], [true, ['stage_params', 'update_params']]);
+
+  // A service that only ever stages gets a bounded number of signatures, and another action is never signed.
+  const endless = [], staging = updates({submit: confirmed, prepare: (body, state) => ({policyId, step: step('stage_params', ++state.prepared)})});
+  await assert.rejects(updateParams({...input, ask: staging.ask, sign: signer(endless), journal: journalOf()}), error => error instanceof OwnerFlowError && error.retry);
+  assert.equal(endless.length, 8);
+  const other = [], funding = updates({submit: confirmed, prepare: (body, state) => ({policyId, step: step('fund', ++state.prepared)})});
+  await assert.rejects(updateParams({...input, ask: funding.ask, sign: signer(other), journal: journalOf()}), error => error instanceof OwnerFlowError && !error.retry);
+  assert.equal(other.length, 0);
+});

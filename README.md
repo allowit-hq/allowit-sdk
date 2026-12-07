@@ -64,7 +64,11 @@ are listed in the [Core README](https://github.com/allowit-hq/allowit-core/blob/
 
 An owner changes installed params on an active wallet with one signature. The server prepares the owner step
 with `Runtime::prepare_params_update` and stores `Configuration::with_params` after the step settles; the wallet
-keeps its recorded usage and its request nonce. `owner::update_params` and `updateParams` are resume-safe under
+keeps its recorded usage and its request nonce. A rail whose transaction does not hold the new values first
+prepares steps with the action `stage_params`: `updateParams` has the owner sign each for the same change and asks
+for the update again after it. `installAndFund` follows a Custom wallet's creation of several owner transactions
+in the same way: it signs the step that the service prepares, as the creation, until the service names the
+installed wallet. `owner::update_params` and `updateParams` are resume-safe under
 their request ID or journal key. `owner::verify` compares the owner's document with the ledger and reads the
 state back; `Verification::matches` is true only when every comparison matches. A rail without a call declares
 `Feature::EditParams`, `UpdateParams`, `Verify` or `PairedExport` skipped, and the server refuses `updateParams`

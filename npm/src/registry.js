@@ -7,7 +7,7 @@ import * as workflow from './owner-workflow.js';
 export {OwnerFlowError, ownerArchiveKey, OWNER_TRANSACTION_EXPIRED, OWNER_TRANSACTION_UNCONFIRMED, OWNER_TRANSACTION_PENDING, OWNER_TRANSACTION_SETTLED,
   OWNER_ACCOUNT_UNFUNDED, OWNER_BALANCE_LOW, WALLET_SIGNING_FAILED,
   OWNER_TRANSACTION_FAILED, NETWORK_UNAVAILABLE, PARAM_INVALID, PARAM_OUT_OF_RANGE, UPDATE_UNAVAILABLE, REVISION_CHANGED,
-  UPDATE_PARAMS, ASSET_MISMATCH, WALLET_SETUP_REQUIRED, SET_UP_WALLET, APPROVE_POLICY, CUSTOM_BUILD_MISSING,
+  UPDATE_PARAMS, STAGE_PARAMS, ASSET_MISMATCH, WALLET_SETUP_REQUIRED, SET_UP_WALLET, APPROVE_POLICY, CUSTOM_BUILD_MISSING,
   CUSTOM_CODE_HASH_MISMATCH} from './owner-workflow.js';
 
 // The registration order is the order of the export names: each starts with `rail` and the rail's place, from 1.
@@ -299,6 +299,8 @@ export async function installAndFund(network, input) {
  * complete typed value. The SDK settles a saved signed step before it signs another one, and the service saves the new
  * params of the installation and of the policy when the network confirms the step. A refusal keeps the service's typed
  * code, such as `update_unavailable` for a wallet kind without owner-signed updates. An unknown network rejects.
+ * On a rail whose transaction does not hold the new values the owner first signs steps with the action
+ * `stage_params`, each for the same change.
  */
 export async function updateParams(network, input) {
   const hit = hitOf(network);

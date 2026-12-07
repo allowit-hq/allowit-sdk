@@ -358,7 +358,9 @@ export function reviewParamLines(network: string, params: ReviewProposal['params
 export function installAndFund(network: string, input: InstallAndFundInput): Promise<{wallet: string; receipts: OwnerReceipt[]}>;
 /**
  * Change installed params on an active wallet with one owner signature. `done` is true when the change is
- * confirmed; `receipts` is empty when an earlier run under the same journal key confirmed it.
+ * confirmed; `receipts` is empty when an earlier run under the same journal key confirmed it. On a rail whose
+ * transaction does not hold the new values the owner first signs steps with the action `stage_params`, each for the
+ * same change; `receipts` names them before the update.
  */
 export function updateParams(network: string, input: UpdateParamsInput): Promise<{receipts: OwnerReceipt[]; done: boolean}>;
 
@@ -380,6 +382,7 @@ export const PARAM_OUT_OF_RANGE: 'param_out_of_range';
 export const UPDATE_UNAVAILABLE: 'update_unavailable';
 export const REVISION_CHANGED: 'revision_changed';
 export const UPDATE_PARAMS: 'update_params';
+export const STAGE_PARAMS: 'stage_params';
 export const ASSET_MISMATCH: 'asset_mismatch';
 export const WALLET_SETUP_REQUIRED: 'wallet_setup_required';
 export const OWNER_TRANSACTION_UNCONFIRMED: 'owner_transaction_unconfirmed';

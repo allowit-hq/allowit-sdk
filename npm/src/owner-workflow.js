@@ -26,6 +26,19 @@ export const UPDATE_UNAVAILABLE = 'update_unavailable';
 export const REVISION_CHANGED = 'revision_changed';
 /** The action name of the owner step of a params update. */
 export const UPDATE_PARAMS = 'update_params';
+/**
+ * The action name of an owner step that a rail prepares before a params update whose new values do not fit one of its
+ * transactions: the step stages a part of the values and changes nothing that the wallet enforces.
+ */
+export const STAGE_PARAMS = 'stage_params';
+/**
+ * The most rounds of one deployment, each a preparation and at most one owner step: the wallet creation, which funds
+ * it, a lifetime renewal and the reply that names the installed wallet. A Custom wallet's creation can take several
+ * owner transactions on a rail whose transaction does not hold it, so its deployment has more rounds.
+ */
+const DEPLOY_ROUNDS = 4, CUSTOM_DEPLOY_ROUNDS = 10;
+/** The most steps that stage values before one params update. */
+const STAGE_STEPS = 8;
 /** The rail's refusal of saved setup bytes of another asset than the reviewed policy's: Core's `keypairSetup.checkAsset`. */
 export const ASSET_MISMATCH = 'asset_mismatch';
 /** The service's refusal of a deployment whose keypair wallet needs its setup first. */
@@ -584,8 +597,10 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   };
 
   // A deployment takes at most the wallet creation, which funds it, and a lifetime renewal. The server uploads the code
-  // itself.
-  for (let i = 0; i < 4 && !wallet; i++) {
+  // itself. The creation of a Custom wallet can be several owner transactions: the service prepares the one that is
+  // due, and the wallet is installed after the last one.
+  const rounds = walletKind === 'custom' ? CUSTOM_DEPLOY_ROUNDS : DEPLOY_ROUNDS;
+  for (let i = 0; i < rounds && !wallet; i++) {
     onStep('Preparing the wallet…');
     let reply;
     try {
@@ -669,6 +684,9 @@ function canonical(value) {
 /**
  * Change installed params on an active wallet with one owner signature. The service checks each value, prepares the
  * owner step and, when the network confirms it, saves the new params of the installation and of the policy in one write.
+ * A rail whose transaction does not hold the new values first prepares steps with the action `stage_params`. The owner
+ * signs each for the same change, and the workflow asks for the update again after each one. Such a step changes
+ * nothing that the wallet enforces, and a run that stops after one goes on at the next.
  * The wallet keeps its recorded usage and its request nonce. The workflow resumes as `installAndFund` does: a saved
  * signed step is settled first, an expired step that never applied moves to the archive key, and the owner then signs a
  * new step. A confirmed change is never prepared or signed again under its journal key; `done` is then true and
@@ -768,14 +786,22 @@ async function runUpdate(chain, {network, ask, sign, journal, key, policyId, own
     journal.set(approvalKey, JSON.stringify(approval));
     return (await submitApproval(approval)) ?? Promise.reject(lapsed());
   }
-  const step = stepOf(prepared?.step);
-  if (!object(prepared) || prepared.policyId !== policyId || !step || step.action !== UPDATE_PARAMS)
-    throw new OwnerFlowError('The reply differs from this change.', null, false);
   // The owner signs the installed policy that the owner reviewed with this change: the same wallet, source and agent,
   // each changed param at its requested value and every other value as it is installed.
   if (!installed || !object(installed.params) || typeof installed.wallet !== 'string')
     throw new OwnerFlowError('The installed policy that you reviewed is missing.', null, false);
-  await signAndSubmit(step, intentOf({owner, walletKind, reviewed: {source: installed.source, params: {...installed.params, ...params}}, installation}, asset,
-    UPDATE_PARAMS, {wallet: installed.wallet, ...(typeof agent === 'string' && agent ? {agent} : {})}));
-  return {receipts, done: true};
+  const change = intentOf({owner, walletKind, reviewed: {source: installed.source, params: {...installed.params, ...params}}, installation}, asset,
+    UPDATE_PARAMS, {wallet: installed.wallet, ...(typeof agent === 'string' && agent ? {agent} : {})});
+  // A step that stages a part of the new values is a step of the same change: the owner signs it for the same
+  // intent, and the rail compares it. It is not the update, so the service prepares the change again after it.
+  for (let staged = 0; ; staged++) {
+    const step = stepOf(prepared?.step);
+    if (!object(prepared) || prepared.policyId !== policyId || !step || (step.action !== UPDATE_PARAMS && step.action !== STAGE_PARAMS))
+      throw new OwnerFlowError('The reply differs from this change.', null, false);
+    if (step.action === STAGE_PARAMS && staged >= STAGE_STEPS)
+      throw new OwnerFlowError('The service prepared more steps before this change than a change takes. Resume to go on with it.', null, true);
+    await signAndSubmit(step, change);
+    if (step.action === UPDATE_PARAMS) return {receipts, done: true};
+    prepared = await prepare();
+  }
 }
