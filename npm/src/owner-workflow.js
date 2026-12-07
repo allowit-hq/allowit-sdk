@@ -792,8 +792,9 @@ async function runUpdate(chain, {network, ask, sign, journal, key, policyId, own
     throw new OwnerFlowError('The installed policy that you reviewed is missing.', null, false);
   const change = intentOf({owner, walletKind, reviewed: {source: installed.source, params: {...installed.params, ...params}}, installation}, asset,
     UPDATE_PARAMS, {wallet: installed.wallet, ...(typeof agent === 'string' && agent ? {agent} : {})});
-  // A step that stages a part of the new values is a step of the same change: the owner signs it for the same
-  // intent, and the rail compares it. It is not the update, so the service prepares the change again after it.
+  // A step that stages a part of the new values is a step of the same change: the signer gets it with the same
+  // intent. A rail whose element compares the intent (`ownerSignComparesIntent`) compares it; another rail's element
+  // checks the step against what its host states. It is not the update, so the service prepares the change again.
   for (let staged = 0; ; staged++) {
     const step = stepOf(prepared?.step);
     // Only a Custom wallet's values are staged: a step that stages is refused for another kind before the rail reads it.

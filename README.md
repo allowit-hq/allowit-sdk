@@ -225,7 +225,10 @@ same request ID, so it never pays twice.
 `settlement_service` serves a host that sellers name as their settlement service. `verify` checks one payment
 authorization against the ledger and submits nothing. `settle` checks it again, submits it with the service's
 own key as the source of the transaction and its fee, and reads the settlement from the ledger.
-`Limits::max_fee` bounds the network fee of one settlement. The rail of each network implements the hook.
+`Limits::max_fee` bounds the network fee of one settlement. `observe` reads the ledger again for a settlement
+whose outcome the host does not hold. It signs nothing and takes no key. The host records, before the signature
+leaves its key in `settle`, what `verify` answered, the identity of what the key signed and the signature, and
+passes them to `observe`. The rail of each network implements the hook.
 
 `marketplace::search(server, &Query)` and `marketplace::entry(server, id)` read the catalog of one configured
 server over `GET /api/marketplace/search` and `GET /api/marketplace/entry`. The catalog is free to read and
