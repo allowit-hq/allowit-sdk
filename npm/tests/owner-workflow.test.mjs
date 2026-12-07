@@ -1516,8 +1516,8 @@ test('a Custom creation of several owner transactions signs each as the creation
   const resumed = await installAndFund({...input, ask: stopped.ask, sign: signer(again), journal: kept});
   assert.equal(resumed.wallet, 'CWALLET');
   assert.equal(again.length, 4);
-  // A service that never installs the wallet gets a bounded number of signatures, and no wallet of another kind gets
-  // more than the creation and a renewal.
+  // A service that never installs the wallet gets a bounded number of signatures: ten rounds for a Custom wallet,
+  // four for a wallet of another kind.
   const endless = [], never = service(Infinity);
   await assert.rejects(installAndFund({...input, ask: never.ask, sign: signer(endless), journal: journalOf()}), error => error instanceof OwnerFlowError && error.retry);
   assert.equal(endless.length, 10);
