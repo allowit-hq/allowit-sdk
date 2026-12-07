@@ -8,7 +8,7 @@ import {errorCatalogue, errorEntry} from '@allowit/core';
 import * as workflow from '../src/owner-workflow.js';
 
 /** Constants of the owner workflow with a code-like value that name an owner step, not a refusal. */
-const STEPS = new Set(['UPDATE_PARAMS', 'SET_UP_WALLET', 'APPROVE_POLICY']);
+const STEPS = new Set(['UPDATE_PARAMS', 'STAGE_PARAMS', 'SET_UP_WALLET', 'APPROVE_POLICY']);
 
 test('every code constant of the owner workflow has a catalogue entry', () => {
   const constants = Object.entries(workflow).filter(([name, value]) => /^[A-Z][A-Z0-9_]+$/.test(name) && typeof value === 'string');
