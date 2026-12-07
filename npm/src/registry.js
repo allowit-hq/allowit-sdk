@@ -295,7 +295,7 @@ export async function installAndFund(network, input) {
 }
 
 /**
- * Change installed params on an active wallet with one owner signature. `input.params` maps each changed param to its
+ * Change installed params on an active wallet with one owner signature, or with several on a rail that first stages the new values. `input.params` maps each changed param to its
  * complete typed value. The SDK settles a saved signed step before it signs another one, and the service saves the new
  * params of the installation and of the policy when the network confirms the step. A refusal keeps the service's typed
  * code, such as `update_unavailable` for a wallet kind without owner-signed updates. An unknown network rejects.

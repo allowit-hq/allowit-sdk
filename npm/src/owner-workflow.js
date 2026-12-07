@@ -682,7 +682,7 @@ function canonical(value) {
 }
 
 /**
- * Change installed params on an active wallet with one owner signature. The service checks each value, prepares the
+ * Change installed params on an active wallet with one owner signature, or with several on a rail that first stages the new values. The service checks each value, prepares the
  * owner step and, when the network confirms it, saves the new params of the installation and of the policy in one write.
  * A rail whose transaction does not hold the new values first prepares steps with the action `stage_params`. The owner
  * signs each for the same change, and the workflow asks for the update again after each one. Such a step changes
@@ -796,7 +796,9 @@ async function runUpdate(chain, {network, ask, sign, journal, key, policyId, own
   // intent, and the rail compares it. It is not the update, so the service prepares the change again after it.
   for (let staged = 0; ; staged++) {
     const step = stepOf(prepared?.step);
-    if (!object(prepared) || prepared.policyId !== policyId || !step || (step.action !== UPDATE_PARAMS && step.action !== STAGE_PARAMS))
+    // Only a Custom wallet's values are staged: a step that stages is refused for another kind before the rail reads it.
+    if (!object(prepared) || prepared.policyId !== policyId || !step
+      || (step.action !== UPDATE_PARAMS && !(step.action === STAGE_PARAMS && walletKind === 'custom')))
       throw new OwnerFlowError('The reply differs from this change.', null, false);
     if (step.action === STAGE_PARAMS && staged >= STAGE_STEPS)
       throw new OwnerFlowError('The service prepared more steps before this change than a change takes. Resume to go on with it.', null, true);

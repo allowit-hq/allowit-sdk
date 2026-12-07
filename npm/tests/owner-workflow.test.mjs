@@ -1533,7 +1533,7 @@ test('a params update whose values the rail stages first signs each stage step f
   const prepare = (body, state) => ({policyId, step: step(++state.prepared <= 2 ? 'stage_params' : 'update_params', state.prepared)});
   const {ask, calls} = updates({submit: confirmed, prepare});
   const sign = async (s, intent) => (intents.push(intent), signer(signed)(s));
-  const input = {ask, sign, journal, key, policyId, params, expectedRevision: 3, onStep() {}};
+  const input = {ask, sign, journal, key, policyId, params, expectedRevision: 3, walletKind: 'custom', onStep() {}};
   const result = await updateParams(input);
   assert.deepEqual([result.done, result.receipts.map(r => r.action)], [true, ['stage_params', 'stage_params', 'update_params']]);
   assert.deepEqual(signed, ['stage_params', 'stage_params', 'update_params']);
@@ -1563,4 +1563,8 @@ test('a params update whose values the rail stages first signs each stage step f
   const other = [], funding = updates({submit: confirmed, prepare: (body, state) => ({policyId, step: step('fund', ++state.prepared)})});
   await assert.rejects(updateParams({...input, ask: funding.ask, sign: signer(other), journal: journalOf()}), error => error instanceof OwnerFlowError && !error.retry);
   assert.equal(other.length, 0);
+  // Only a Custom wallet's values are staged: a step that stages is not signed for another kind.
+  const plain = [], standard = updates({submit: confirmed, prepare: (body, state) => ({policyId, step: step('stage_params', ++state.prepared)})});
+  await assert.rejects(updateParams({...input, walletKind: 'standard', ask: standard.ask, sign: signer(plain), journal: journalOf()}), error => error instanceof OwnerFlowError && !error.retry);
+  assert.equal(plain.length, 0);
 });

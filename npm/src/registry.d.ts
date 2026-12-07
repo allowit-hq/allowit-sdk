@@ -357,7 +357,7 @@ export function reviewAgentPrompt(link: ReviewLink, origin: string, policyId: st
 export function reviewParamLines(network: string, params: ReviewProposal['params']): ReviewParamLine[];
 export function installAndFund(network: string, input: InstallAndFundInput): Promise<{wallet: string; receipts: OwnerReceipt[]}>;
 /**
- * Change installed params on an active wallet with one owner signature. `done` is true when the change is
+ * Change installed params on an active wallet with one owner signature, or with several on a rail that first stages the new values. `done` is true when the change is
  * confirmed; `receipts` is empty when an earlier run under the same journal key confirmed it. On a rail whose
  * transaction does not hold the new values the owner first signs steps with the action `stage_params`, each for the
  * same change; `receipts` names them before the update.
