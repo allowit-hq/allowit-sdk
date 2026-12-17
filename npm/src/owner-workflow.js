@@ -203,13 +203,14 @@ function sameAmount(signed, amount) {
 }
 
 /**
- * Reads a retained signed setup of a keypair wallet when the service reports it installed. True when the setup created
- * `wallet` for this agent with this funding amount: the server registers a wallet only after the network confirmed its
- * setup, so that setup funded it. False when nothing is retained. Any other retained setup stays saved and is refused:
- * it names other inputs, and funding again under them could move the owner's funds twice.
+ * Reads a retained signed setup of a keypair wallet when the service reports it installed. The setup as the rail reads
+ * its signed bytes when it created `wallet` for this agent with this funding amount: the server registers a wallet only
+ * after the network confirmed its setup, so that setup funded it. Null when nothing is retained. Any other retained
+ * setup stays saved and is refused: it names other inputs, and funding again under them could move the owner's funds
+ * twice.
  */
 async function retainedSetup(chain, raw, network, wallet, identity, asset) {
-  if (raw === null) return false;
+  if (raw === null) return null;
   let value;
   try {
     value = JSON.parse(raw);
@@ -219,7 +220,21 @@ async function retainedSetup(chain, raw, network, wallet, identity, asset) {
     || value.amount !== identity.amount || !sameAmount(setup, identity.amount))
     throw changed(identity);
   await checkAsset(chain.keypairSetup, value.signedPayload, network, asset);
-  return true;
+  return setup;
+}
+
+/**
+ * The server of the keypair wallet `wallet` that a setup under this journal key named, or undefined. The record outlives
+ * the signed setup, so a run that stops after the registration and before the owner's approval resumes with the server
+ * that the owner set the wallet up with, also when the service's deployment reply names none.
+ */
+function setUpServer(journal, key, {policyId, agent, wallet}) {
+  let value;
+  try {
+    value = JSON.parse(journal.get(key) ?? 'null');
+  } catch { /* no record */ }
+  return object(value) && value.policyId === policyId && value.agent === agent && value.wallet === wallet && typeof value.server === 'string'
+    ? value.server : undefined;
 }
 
 /**
@@ -548,8 +563,6 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   // The installation of a keypair wallet: its wallet, the agent of this run and the server that the service names for
   // it. The rail holds the approval and the funding step to it.
   let keypairInstallation;
-  // The server of the wallet account that this run set up, as the service named it for the setup.
-  let setupServer;
   /** The funding step of this policy, as the service prepares it; a keypair wallet's step is checked by the rail. */
   const prepareFunding = async () => {
     onStep('Preparing the funding…');
@@ -565,6 +578,8 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   // True once this run set up the wallet account of a keypair policy: the deployment then names the wallet.
   let keypairSetUp = false;
   const walletSetupKey = `${key}:wallet-setup`;
+  // The wallet, agent and server of the wallet account that a run under this key set up. It stays in the journal.
+  const setUpKey = `${key}:wallet-server`;
   /** Creates and funds the agent's wallet account with one owner signature, and registers it for this policy. */
   const setUpWallet = async details => {
     const roles = object(details) ? details : {};
@@ -580,13 +595,13 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     const setup = await setUpKeypairWallet(chain.keypairSetup, chain,
       {network, owner: roles.owner, agent, server: roles.server, amount, asset, sign, intent: setupIntent, onStep, journal, key: walletSetupKey});
     receipts.push({policyId, action: SET_UP_WALLET, status: 'confirmed', transactionHash: setup.transactionHash, ledger: setup.ledger});
+    journal.set(setUpKey, JSON.stringify({policyId, agent, wallet: setup.wallet, server: roles.server}));
     onStep('Registering the wallet…');
     const registered = await ask('native/register', {configuration: setup.configuration, policyId});
     if (!object(registered) || registered.registered !== true || registered.wallet !== setup.wallet || registered.policyId !== policyId)
       throw new OwnerFlowError('The service did not register the wallet account for this policy. Resume to register it; nothing is signed again.', null, true);
     // The setup funded the wallet: no funding step follows.
     journal.set(fundedKey, JSON.stringify(identity));
-    setupServer = roles.server;
   };
   /** The owner's approval of the policy of a keypair wallet: one message signature, and no transaction. */
   const approvePolicy = async account => {
@@ -658,15 +673,26 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     wallet = installedWallet(reply);
     if (wallet && walletKind === 'native') {
       keypairWallet = true;
-      const named = object(reply.installation) ? reply.installation : {};
-      const server = typeof named.server === 'string' ? named.server : typeof reply.server === 'string' ? reply.server : setupServer;
-      keypairInstallation = {wallet, agent, server};
       // A setup of this workflow created and funded the wallet account. A run that stopped after the registration and
       // before its reply kept the signed setup: when it names this wallet, agent and amount, the setup funded it, and
       // that funding is recorded before the setup leaves the journal. What remains is the owner's approval of the
       // policy. A wallet account that this workflow did not fund is funded below.
-      if (await retainedSetup(chain, journal.get(walletSetupKey), network, wallet, identity, asset)) journal.set(fundedKey, JSON.stringify(identity));
+      const retained = await retainedSetup(chain, journal.get(walletSetupKey), network, wallet, identity, asset);
+      if (retained) {
+        journal.set(fundedKey, JSON.stringify(identity));
+        if (typeof retained.server === 'string') journal.set(setUpKey, JSON.stringify({policyId, agent, wallet, server: retained.server}));
+      }
       journal.remove(walletSetupKey);
+      // The server of the installation: the one that the service names for it, else the one that a setup under this
+      // journal key named for this wallet and agent.
+      const named = object(reply.installation) ? reply.installation : {};
+      const server = typeof named.server === 'string' ? named.server : typeof reply.server === 'string' ? reply.server
+        : setUpServer(journal, setUpKey, {policyId, agent, wallet});
+      keypairInstallation = {wallet, agent, server};
+      // A rail that holds the approval and the funding step to the installation needs its server. Without one, nothing
+      // is prepared or signed: the rail would refuse each step as another installation's.
+      if (server === undefined && chain.approval && approvalTakesIntent(chain) && (reply.approved !== true || !funded(journal, fundedKey, identity)))
+        throw new OwnerFlowError('The service named no server for the installation of this wallet account, so its approval and funding cannot be checked against it. Resume where the wallet was set up, or once the service names its server.', null, false);
       // A wallet that this run cannot show funded is funded after its approval. Its funding step is checked first, so
       // a refusal of its asset leaves the approval unsigned.
       if (reply.approved !== true && !funded(journal, fundedKey, identity)) pendingFunding = await prepareFunding();

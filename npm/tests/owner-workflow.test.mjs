@@ -1576,24 +1576,29 @@ test('a params update whose values the rail stages first signs each stage step f
   assert.equal(plain.length, 0);
 });
 
+/**
+ * The fake rail with hooks that hold each step to the installation that they get, as a rail that needs one does. Each
+ * installation that a hook gets goes to `held`.
+ */
+function holdingRail(server, held, options) {
+  const {world, chain} = keypairRail(options);
+  const holds = chain.approval.holds, checkAsset = chain.keypairSetup.checkAsset;
+  const named = installation => installation?.wallet !== undefined && installation.agent === agent && installation.server === server;
+  chain.approval = {...chain.approval, holds: (fields, wallet, policy, installation) =>
+    (held.push(['holds', installation]), named(installation) && installation.wallet === wallet && holds(fields, wallet, policy))};
+  chain.keypairSetup = {...chain.keypairSetup, checkAsset: (payload, net, asset, installation) => {
+    if (payload.startsWith('unsigned-fund-')) {
+      held.push(['checkAsset', installation]);
+      if (!named(installation)) throw Object.assign(new Error('The refill names another installation.'), {code: 'asset_mismatch'});
+    }
+    return checkAsset(payload, net, asset);
+  }};
+  return {world, chain};
+}
+
 test('a keypair wallet\'s approval and funding are held to its installation: its wallet, the agent and the named server', async () => {
   const held = [];
-  /** The fake rail with hooks that hold each step to the installation that they get, as a rail that needs one does. */
-  const installationRail = server => {
-    const {world, chain} = keypairRail();
-    const holds = chain.approval.holds, checkAsset = chain.keypairSetup.checkAsset;
-    const named = installation => installation?.wallet !== undefined && installation.agent === agent && installation.server === server;
-    chain.approval = {...chain.approval, holds: (fields, wallet, policy, installation) =>
-      (held.push(['holds', installation]), named(installation) && installation.wallet === wallet && holds(fields, wallet, policy))};
-    chain.keypairSetup = {...chain.keypairSetup, checkAsset: (payload, net, asset, installation) => {
-      if (payload.startsWith('unsigned-fund-')) {
-        held.push(['checkAsset', installation]);
-        if (!named(installation)) throw Object.assign(new Error('The refill names another installation.'), {code: 'asset_mismatch'});
-      }
-      return checkAsset(payload, net, asset);
-    }};
-    return {world, chain};
-  };
+  const installationRail = server => holdingRail(server, held);
   // A new wallet: the setup names the server, and the approval is held to the wallet that it set up with that server.
   const signed = [];
   await installAndFund({ask: keypairService().ask, sign: ownerSigns(signed), journal: journalOf(), key: 'new', policyId, agent, amount, reviewed: reviewed(),
@@ -1630,6 +1635,49 @@ test('a keypair wallet\'s approval and funding are held to its installation: its
   await assert.rejects(installAndFund({ask: other.ask, sign: ownerSigns(refused), journal: journalOf(), key: 'other', policyId, agent, amount,
     reviewed: reviewed(), walletKind: 'native', onStep() {}}, second.chain), error => error instanceof OwnerFlowError && error.code === 'asset_mismatch');
   assert.deepEqual([refused, other.calls.includes('native/owner/submit')], [[], false]);
+});
+
+test('a keypair wallet set up in an earlier run is approved with the setup\'s server when the deployment names none', async () => {
+  const held = [], {world, chain} = holdingRail(SERVER, held);
+  const {ask, calls, state} = keypairService();
+  // The service answers as the server does: the installation names its wallet, agent and identifier, and no server.
+  // The first confirmation of the approval fails, as a closed prompt or a lost reply leaves it.
+  let confirmFails = 1;
+  const engine = async (path, body) => {
+    if (path === 'micro/allocation/confirm' && confirmFails-- > 0) throw new Error('The service could not be reached.');
+    const reply = await ask(path, body);
+    return path === 'native/deploy/prepare'
+      ? {policyId, installed: true, approved: reply.approved, walletKind: 'native', wallet: reply.wallet, installation: {wallet: reply.wallet, agent, installation: hash(4)}}
+      : reply;
+  };
+  const journal = journalOf(), signed = [];
+  const input = {ask: engine, sign: ownerSigns(signed), journal, key: 'earlier', policyId, agent, amount, reviewed: reviewed(), walletKind: 'native', onStep() {}};
+  await assert.rejects(installAndFund(input, chain), /could not be reached/);
+  assert.deepEqual([signed, state.approved], [['set_up_wallet', 'approve_policy'], false]);
+  // The resume finds the installed wallet with no server named: the server of its setup holds the approval to it.
+  held.length = 0;
+  const resumed = [];
+  const result = await installAndFund({...input, sign: ownerSigns(resumed)}, chain);
+  assert.deepEqual([resumed, result.receipts.map(r => r.action), state.approved], [['approve_policy'], ['approve_policy'], true]);
+  assert.deepEqual(held, [['holds', {wallet: state.wallet, agent, server: SERVER}]]);
+  assert.equal(calls.filter(([path]) => path === 'native/owner/prepare').length, 0);
+  // Without the funded marker, the funding step is held to the same installation.
+  held.length = 0;
+  state.approved = false;
+  journal.remove('earlier:funded');
+  const refill = async (path, body) => path === 'native/owner/prepare' ? {policyId, step: step('fund', 4)}
+    : path === 'native/owner/submit' ? confirmed(body) : engine(path, body);
+  const refilled = [];
+  await installAndFund({...input, ask: refill, sign: ownerSigns(refilled)}, chain);
+  assert.deepEqual(refilled, ['approve_policy', 'fund']);
+  assert.deepEqual(held, [['checkAsset', {wallet: state.wallet, agent, server: SERVER}], ['holds', {wallet: state.wallet, agent, server: SERVER}]]);
+  // Another journal holds no setup of this wallet and the service names no server: nothing is prepared or signed.
+  state.approved = false;
+  const other = [], before = calls.length;
+  await assert.rejects(installAndFund({...input, ask: refill, sign: ownerSigns(other), journal: journalOf(), key: 'elsewhere'}, chain),
+    error => error instanceof OwnerFlowError && !error.retry && /named no server/.test(error.message));
+  assert.deepEqual([other, calls.slice(before).map(([path]) => path)], [[], ['native/deploy/prepare']]);
+  assert.deepEqual(world.created, [state.wallet]);
 });
 
 test('a keypair change hands the installation to the rail and the change to the signer of its approval', async () => {

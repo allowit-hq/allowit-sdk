@@ -101,7 +101,9 @@ of the wallet or the change of its values, on a rail whose `approval.holds` take
 fourth argument; on a rail with Core's three-argument hook the element states an intent only for a transaction, and
 the approval reaches `sign` without one. The workflow also checks its fields itself, with the rail's
 `approval.holds`, held to the wallet's installation: the wallet, the agent and the server that the service names for
-it (the setup's server, or `server` of the deployment's installation; `installed.server` for a change of values). The
+it (`server` of the deployment's installation, else the server of a setup under the same journal key, which the journal
+keeps for its wallet and agent; `installed.server` for a change of values). A deployment that names no server for a
+wallet that the journal did not set up signs no approval and no funding on such a rail. The
 funding step of a keypair wallet goes to the rail's `checkAsset` with the same installation. With `expectedRevision`,
 `updateParams` gives the signer `data.installed`, the wallet's stored settings `{wallet, revision, params}` as the
 owner reviewed them, which the host passes to the element as `data.installed`: a rail whose wallet keeps none of its
