@@ -95,8 +95,16 @@ Each workflow takes the signed-in owner account (`owner`) and builds Core's `Own
 transaction: the action, the owner, the wallet kind, the reviewed policy (for a change of values, every value after the
 change), the agent's key, the amount, the wallet, the installation's identifier and, for a Custom wallet, the code hash
 of the owner's build. Every value is an input of the workflow or, for a funding, the wallet that the deployment reply names; none comes from the step, its label included. The rail binds a named wallet to the owner's account: a contract wallet by its installation, a wallet account by its own setup transaction. A host that takes an input from a service's reply gives that service the same word in the comparison. The host's `sign(step,
-intent)` passes the intent to the rail's `owner-sign` element as `data.intent`, and the rail refuses a step that
-differs before the wallet opens. A message approval has no intent: the workflow checks its fields itself. A deployment
+intent, data)` passes the intent to the rail's `owner-sign` element as `data.intent`, and the rail refuses a step that
+differs before the wallet opens. A message approval of a keypair wallet's policy gets the same request, the creation
+of the wallet or the change of its values; the workflow also checks its fields itself, with the rail's
+`approval.holds`, held to the wallet's installation: the wallet, the agent and the server that the service names for
+it (the setup's server, or `server` of the deployment's installation; `installed.server` for a change of values). The
+funding step of a keypair wallet goes to the rail's `checkAsset` with the same installation. With `expectedRevision`,
+`updateParams` gives the signer `data.installed`, the wallet's stored settings `{wallet, revision, params}` as the
+owner reviewed them, which the host passes to the element as `data.installed`: a rail whose wallet keeps none of its
+values on the network reads the values before the change from them, and signs only while the network holds that
+revision. A rail that reads none of these ignores them. A deployment
 states one request, the creation of the reviewed wallet, with each step that the service prepares; a rail that
 makes the comparison refuses any other step. Without the owner or the reviewed policy no transaction step reaches the
 host's `sign`. The comparison itself is the rail's: a rail whose element makes none signs the step as before. A rail that makes it
@@ -169,6 +177,9 @@ See the [portable policy reference](docs/policy-reference.md) for source restric
 - `custom_build` serves the build of a Custom wallet. See [Custom wallet build](#custom-wallet-build).
 - `accounting::post_flight(counters, now, usage)` updates the counters that a server keeps for a wallet after one approved operation. It runs Core's standard post-flight (`allowit_core::post_flight`), the one definition that a wallet and the server's policy evaluation also use: the UTC day rolls over, the call counts, the spent units add to the day and the lifetime, the gross amount with its gas adds to the day's volume, and an unpriced operation is marked. Counters of a later day are refused. `accounting::apply_settlement(accounting, evaluated_at, debit, settlement)` applies the operation part of what the rail says a receipt changes (`Runtime::settle_receipt`, Core's `Settlement`): Core's `Settlement::usage_for` counts by the post-flight in the day of the evaluation, and the nonce is the settlement's. For a wallet that counts no gas itself, the server also prices the settlement's `fee_units` with the rail's `price_fee` and charges it with Core's `accounting::charge_fee`, once for each operation and transaction, also when the operation failed. On a final settlement (`Executed` or `Failed`), figures that hold a reserved fee bound for the operation, as a keypair wallet's policy state does when its policy counts the fee, take the price less that reservation (a negative difference releases the unused part), and figures without a reservation take the price. An `Open` settlement charges the price to every figure that it reaches and leaves the reservation whole for the final settlement. The server stores the settlement's gas carry beside the account.
 - `Runtime::settle_receipt` and `Runtime::expense` pass a receipt and an operation's fee ceiling to the rail, which reads what the receipt changes and bounds the operation's expense.
+- `Settlement::host_fee_units` (from `Runtime::settle_receipt`) is the part of the transaction's fee that the server's own key paid and the wallet did not repay. It counts against no limit of the wallet; the server charges it to the request that made the operation, once per settlement that states it. `None` states nothing.
+- `Runtime::redeemable(installation, vault, shares)` is what the rail reads that a vault pays for the wallet's shares; `Runtime::usage(prepared)` is what an operation adds to the figures that the server keeps for a wallet, or `None` for a rail without such a count.
+- `Runtime::observe_transaction(signed)` finds the receipt of the transaction that a signed envelope carries, as its rail names it on its network; a rail without its own lookup answers as `Runtime::observe_hash` does for the envelope's transaction hash. `settle_receipt` refuses a receipt of another transaction.
 
 ## Custom wallet build
 
