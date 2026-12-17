@@ -1438,14 +1438,13 @@ test('every transaction step reaches the signer with what the owner asked for, f
     reviewed: policy, walletKind: 'custom', onStep() {}, build: async () => hash(9)});
   assert.deepEqual(custom, [['create_wallet', {action: 'create_wallet', ...unnamed, walletKind: 'custom', amount, codeHash: hash(9)}]]);
   // A keypair wallet: the setup is the creation of the wallet account, in the asset of the reviewed policy. The
-  // approval of the policy is a message: the workflow checks its fields itself, and it has no intent.
+  // approval of the policy is a message of the same creation: the workflow checks its fields, and the signer gets the
+  // owner's request with it, so the rail's element compares the approval with it too.
   const native = [], {chain} = keypairRail();
   await installAndFund({ask: keypairService().ask, sign: intents(native), journal: journalOf(), key: 'flow:native', policyId, agent, amount,
     reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain);
-  assert.deepEqual(native, [
-    ['set_up_wallet', {action: 'create_wallet', owner: OWNER, walletKind: 'native', reviewed: policy, agent, amount}],
-    ['approve_policy', undefined],
-  ]);
+  const creation = {action: 'create_wallet', owner: OWNER, walletKind: 'native', reviewed: policy, agent, amount};
+  assert.deepEqual(native, [['set_up_wallet', creation], ['approve_policy', creation]]);
   // A change of values on a contract wallet: the installed policy with every value after the change.
   const change = [];
   await updateParams({ask: updates({submit: confirmed}).ask, sign: intents(change), journal: journalOf(), key: 'flow:update', policyId, agent,
@@ -1567,4 +1566,105 @@ test('a params update whose values the rail stages first signs each stage step f
   const plain = [], standard = updates({submit: confirmed, prepare: (body, state) => ({policyId, step: step('stage_params', ++state.prepared)})});
   await assert.rejects(updateParams({...input, walletKind: 'standard', ask: standard.ask, sign: signer(plain), journal: journalOf()}), error => error instanceof OwnerFlowError && !error.retry);
   assert.equal(plain.length, 0);
+});
+
+test('a keypair wallet\'s approval and funding are held to its installation: its wallet, the agent and the named server', async () => {
+  const held = [];
+  /** The fake rail with hooks that hold each step to the installation that they get, as a rail that needs one does. */
+  const installationRail = server => {
+    const {world, chain} = keypairRail();
+    const holds = chain.approval.holds, checkAsset = chain.keypairSetup.checkAsset;
+    const named = installation => installation?.wallet !== undefined && installation.agent === agent && installation.server === server;
+    chain.approval = {...chain.approval, holds: (fields, wallet, policy, installation) =>
+      (held.push(['holds', installation]), named(installation) && installation.wallet === wallet && holds(fields, wallet, policy))};
+    chain.keypairSetup = {...chain.keypairSetup, checkAsset: (payload, net, asset, installation) => {
+      if (payload.startsWith('unsigned-fund-')) {
+        held.push(['checkAsset', installation]);
+        if (!named(installation)) throw Object.assign(new Error('The refill names another installation.'), {code: 'asset_mismatch'});
+      }
+      return checkAsset(payload, net, asset);
+    }};
+    return {world, chain};
+  };
+  // A new wallet: the setup names the server, and the approval is held to the wallet that it set up with that server.
+  const signed = [];
+  await installAndFund({ask: keypairService().ask, sign: ownerSigns(signed), journal: journalOf(), key: 'new', policyId, agent, amount, reviewed: reviewed(),
+    walletKind: 'native', onStep() {}}, installationRail(SERVER).chain);
+  assert.deepEqual([signed, held], [['set_up_wallet', 'approve_policy'], [['holds', {wallet: 'WALLET-1', agent, server: SERVER}]]]);
+  // A wallet that an earlier run set up: the deployment names its installation with the server, and both the funding
+  // step and the approval are held to it.
+  const installedWallet = server => {
+    const calls = [];
+    const ask = async (path, body) => {
+      calls.push(path);
+      if (path === 'native/deploy/prepare')
+        return {policyId, installed: true, approved: false, walletKind: 'native', wallet: 'WALLET-9', installation: {wallet: 'WALLET-9', agent, server}};
+      if (path === 'native/owner/prepare') return {policyId, step: step('fund', 4)};
+      if (path === 'native/approval') return {required: true, message: approvalMessage({wallet: 'WALLET-9'})};
+      if (path === 'micro/allocation/confirm') return {active: true};
+      if (path === 'native/owner/submit') return confirmed(body);
+      throw new Error(path);
+    };
+    return {ask, calls};
+  };
+  held.length = 0;
+  const {world, chain} = installationRail('SERVER-2');
+  world.owners.set('WALLET-9', OWNER);
+  const funded = [];
+  await installAndFund({ask: installedWallet('SERVER-2').ask, sign: ownerSigns(funded), journal: journalOf(), key: 'installed', policyId, agent, amount,
+    reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain);
+  const installation = {wallet: 'WALLET-9', agent, server: 'SERVER-2'};
+  assert.deepEqual([funded, held], [['approve_policy', 'fund'], [['checkAsset', installation], ['holds', installation]]]);
+  // A service that names another server for the wallet gets no signature: its funding step is refused first.
+  const other = installedWallet('SERVER-3'), refused = [];
+  const second = installationRail('SERVER-2');
+  second.world.owners.set('WALLET-9', OWNER);
+  await assert.rejects(installAndFund({ask: other.ask, sign: ownerSigns(refused), journal: journalOf(), key: 'other', policyId, agent, amount,
+    reviewed: reviewed(), walletKind: 'native', onStep() {}}, second.chain), error => error instanceof OwnerFlowError && error.code === 'asset_mismatch');
+  assert.deepEqual([refused, other.calls.includes('native/owner/submit')], [[], false]);
+});
+
+test('a keypair change hands the installation to the rail and the change to the signer of its approval', async () => {
+  const {chain} = keypairRail({owners: new Map([['WALLET-1', OWNER]])}), seen = [], installations = [];
+  const holds = chain.approval.holds;
+  chain.approval = {...chain.approval, holds: (fields, wallet, policy, installation) => (installations.push(installation), holds(fields, wallet, policy))};
+  const result = await updateParams({ask: approvals(approvalMessage(), [done]).ask, sign: intents(seen), journal: journalOf(), key: 'native-change', policyId,
+    walletKind: 'native', agent, installation: hash(4), params: change, installed: {...installed('WALLET-1'), server: SERVER}, onStep() {}}, chain);
+  assert.equal(result.done, true);
+  assert.deepEqual(installations, [{wallet: 'WALLET-1', agent, server: SERVER}]);
+  assert.deepEqual(seen, [['approve_policy', {action: 'update_params', owner: OWNER, walletKind: 'native',
+    reviewed: {source, params: {...installed('WALLET-1').params, ...change}}, installation: hash(4), wallet: 'WALLET-1', agent}]]);
+});
+
+test('a Simple change is signed with the wallet\'s stored settings at the reviewed revision, and without them it is not', async () => {
+  // The signing element of a rail whose Simple wallet keeps no value on the network: it signs a change only with the
+  // stored settings of the step's wallet at the revision that the network holds, and reads them when it signs.
+  const network = {version: 4};
+  const element = signed => async (s, intent, data) => {
+    const stored = typeof data?.installed === 'function' ? await data.installed() : data?.installed;
+    if (intent?.walletKind === 'simple' && s.action === 'update_params'
+      && !(stored?.wallet === intent.wallet && stored.revision === network.version && stored.params && typeof stored.params === 'object'))
+      throw Object.assign(new Error('The stored settings of this wallet are not stated.'), {code: 'owner_step_differs'});
+    signed.push([s.action, stored]);
+    return `signed-${s.action}-${s.hash[0]}`;
+  };
+  const input = (extra = {}) => ({sign: element(extra.signed), journal: journalOf(), key: `simple-${extra.key}`, policyId, walletKind: 'simple', agent,
+    params: {payment_limit: {Int: '9'}}, installed: {wallet: 'CWALLET', source, rules: [], params: {payment_limit: {Int: '1'}, daily_limit: {Int: '20'}}},
+    onStep() {}, ...extra.input});
+  // The reviewed revision is the one that the network holds: the settings go with the step, as the owner reviewed them.
+  const signed = [], service = updates({submit: confirmed});
+  const run = input({signed, key: 'at', input: {ask: service.ask, expectedRevision: 4}});
+  const pending = updateParams(run);
+  // A host that changes its installed values while the change runs changes nothing that the element reads.
+  run.installed.params.payment_limit = {Int: '7'};
+  const result = await pending;
+  assert.deepEqual([result.done, signed], [true, [['update_params', {wallet: 'CWALLET', revision: 4, params: {payment_limit: {Int: '1'}, daily_limit: {Int: '20'}}}]]]);
+  // Without a reviewed revision the workflow states no settings, and the element refuses the change: nothing is sent.
+  const refused = [], unstated = updates({submit: confirmed});
+  await assert.rejects(updateParams(input({signed: refused, key: 'none', input: {ask: unstated.ask}})), /stored settings/);
+  assert.deepEqual([refused, unstated.calls.filter(([path]) => path === 'native/owner/submit')], [[], []]);
+  // Settings of a revision before a later change are refused as well.
+  const stale = [], later = updates({submit: confirmed});
+  await assert.rejects(updateParams(input({signed: stale, key: 'stale', input: {ask: later.ask, expectedRevision: 3}})), /stored settings/);
+  assert.deepEqual(stale, []);
 });
