@@ -476,9 +476,11 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
 /**
  * The owner's signature of a keypair wallet's approval message: one message signature, and no transaction. Only the
  * signature of the wallet's owner, as the network names it, is kept: another account's signature would be refused and
- * sent again forever. The signer gets the approval step with `intent`, what the owner asked for: the creation of the
- * wallet or the change of its values. A rail whose element compares an approval with the intent refuses one that
- * differs before the wallet opens.
+ * sent again forever. On a rail whose approval is held to the wallet's installation (`approvalTakesIntent`), the
+ * signer gets the approval step with `intent`, what the owner asked for: the creation of the wallet or the change of
+ * its values, and the rail's element refuses an approval that differs before the wallet opens. Another rail's element
+ * states an intent only for a transaction step and refuses an approval that comes with one: its signer gets the step
+ * alone, as before.
  */
 async function ownerApproval(chain, {network, sign, onStep}, message, wallet, intent, {then, prompt}) {
   const signer = await chain.approval.walletOwner(network, wallet).catch(() => null);
@@ -486,12 +488,19 @@ async function ownerApproval(chain, {network, sign, onStep}, message, wallet, in
     throw new OwnerFlowError(`The owner of the wallet account could not be read from the network. ${then}`, null, true);
   onStep(prompt);
   const step = chain.approval.step(message);
-  const signature = signatureBytes(await sign(step, intent));
+  const signature = signatureBytes(await (approvalTakesIntent(chain) ? sign(step, intent) : sign(step)));
   if (!chain.approval.signedBy(signer, step.hash, signature))
     // The check shows that the owner's signature is absent. It does not show who signed, so the text names no other signer.
     throw new OwnerFlowError('The signature that your wallet returned is not the owner account\'s signature of this approval. Select the owner account in your wallet and sign again.', WALLET_SIGNING_FAILED, false);
   return {signer, signature};
 }
+/**
+ * Whether the rail's element compares an approval of a keypair wallet with the owner's intent. Core's `approval.holds`
+ * takes three arguments. A rail whose approval is held to the wallet's installation takes it as a fourth one, and its
+ * element signs an approval only with the intent; a rail with Core's three-argument hook states no intent with an
+ * approval and its element refuses one that comes with it. No registry entry states this otherwise.
+ */
+const approvalTakesIntent = chain => chain.approval.holds.length >= 4;
 const noApproval = () => new OwnerFlowError('This network signs no policy approval.', null, false);
 
 /**

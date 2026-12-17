@@ -278,6 +278,9 @@ for (const rail of sdk.rails()) {
     // nothing. The SDK tests the workflows with fake hooks; each rail tests its hooks in its repository.
     assert.equal(typeof rail.ownerChain.transaction, 'function');
     assert.equal(typeof rail.ownerChain.expiredRecord, 'function');
+    // The workflow hands the owner's intent to the signer of an approval only when the rail's `approval.holds` takes the
+    // installation as a fourth argument: every hook takes Core's three arguments or those four.
+    if (rail.ownerChain.approval) assert.ok([3, 4].includes(rail.ownerChain.approval.holds.length));
     const offline = new Error('offline'), journal = new Map(), signed = [];
     const input = {
       ask: async () => { throw offline; }, sign: async (step) => (signed.push(step), 'signed'),

@@ -97,7 +97,9 @@ change), the agent's key, the amount, the wallet, the installation's identifier 
 of the owner's build. Every value is an input of the workflow or, for a funding, the wallet that the deployment reply names; none comes from the step, its label included. The rail binds a named wallet to the owner's account: a contract wallet by its installation, a wallet account by its own setup transaction. A host that takes an input from a service's reply gives that service the same word in the comparison. The host's `sign(step,
 intent, data)` passes the intent to the rail's `owner-sign` element as `data.intent`, and the rail refuses a step that
 differs before the wallet opens. A message approval of a keypair wallet's policy gets the same request, the creation
-of the wallet or the change of its values; the workflow also checks its fields itself, with the rail's
+of the wallet or the change of its values, on a rail whose `approval.holds` takes the wallet's installation as a
+fourth argument; on a rail with Core's three-argument hook the element states an intent only for a transaction, and
+the approval reaches `sign` without one. The workflow also checks its fields itself, with the rail's
 `approval.holds`, held to the wallet's installation: the wallet, the agent and the server that the service names for
 it (the setup's server, or `server` of the deployment's installation; `installed.server` for a change of values). The
 funding step of a keypair wallet goes to the rail's `checkAsset` with the same installation. With `expectedRevision`,

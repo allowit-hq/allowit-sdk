@@ -161,9 +161,10 @@ export interface OwnerSignData {
 }
 /**
  * Shows one step in the `owner-sign` element and resolves with the exact signed payload. `intent` is what the owner
- * asked for with the step, built by the workflow from its own inputs: the creation of the wallet or the change of its
- * values for a policy approval, too. The host passes it to the element as `data.intent`, and a rail that compares a
- * step with it refuses one that differs before the wallet opens. `data` holds what else the host passes to the
+ * asked for with the step, built by the workflow from its own inputs. A policy approval gets the creation of the wallet
+ * or the change of its values only on a rail whose `approval.holds` takes the installation; on a rail with Core's
+ * three-argument hook it comes without one. The host passes it to the element as `data.intent`, and a rail that
+ * compares a step with it refuses one that differs before the wallet opens. `data` holds what else the host passes to the
  * element (`data.installed`); a rail that reads none of it ignores it.
  */
 export type OwnerSign = (step: OwnerStep, intent?: OwnerIntent, data?: OwnerSignData) => Promise<string>;
