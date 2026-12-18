@@ -45,7 +45,6 @@ fn draft() -> Value {
 }
 
 #[test]
-#[ignore = "fails until the Solana pin writes the reviewed policy into a deployment outcome; remove at the repin"]
 fn a_solana_deployment_outcome_holds_the_policy_that_a_params_update_edits() {
     let owner_key = LocalSigner::from_seed(DEVNET, &[3; 32]).unwrap();
     let agent = LocalSigner::from_seed(DEVNET, &[4; 32]).unwrap();
