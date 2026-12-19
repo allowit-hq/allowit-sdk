@@ -103,7 +103,11 @@ the approval reaches `sign` without one. The workflow also checks its fields its
 `approval.holds`, held to the wallet's installation: the wallet, the agent and the server that the service names for
 it (`server` of the deployment's installation, else the server of a setup under the same journal key, which the journal
 keeps for its wallet and agent; `installed.server` for a change of values). A deployment that names no server for a
-wallet that the journal did not set up signs no approval and no funding on such a rail. The
+wallet that the journal did not set up signs no approval and no funding on such a rail. The installation of a keypair
+wallet also names its policy instance (`policyInstance`), the server's name of the installation that the policy's own
+record holds: the host's `installation`, else the identifier that the deployment's installation names (`installation`,
+or `policyInstance`). The owner's intent of the approval states the same identifier as its `installation`, so the rail's
+element compares the approval with it and not with an instance that the wallet account implies. The
 funding step of a keypair wallet goes to the rail's `checkAsset` with the same installation. With `expectedRevision`,
 `updateParams` gives the signer `data.installed`, the wallet's stored settings `{wallet, revision, params}` as the
 owner reviewed them, which the host passes to the element as `data.installed`: a rail whose wallet keeps none of its

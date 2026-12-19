@@ -561,8 +561,11 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   // True when the deployment names a keypair wallet: its funding step pays the reviewed asset, which the rail checks.
   let keypairWallet = false;
   // The installation of a keypair wallet: its wallet, the agent of this run and the server that the service names for
-  // it. The rail holds the approval and the funding step to it.
+  // it, and its policy instance when one is named. The rail holds the approval and the funding step to it.
   let keypairInstallation;
+  // The policy instance of that installation (Core's `OwnerIntent.installation`): the host's, else the one that the
+  // service names for the installed wallet. The owner's intent of the approval states it.
+  let keypairInstance;
   /** The funding step of this policy, as the service prepares it; a keypair wallet's step is checked by the rail. */
   const prepareFunding = async () => {
     onStep('Preparing the funding…');
@@ -616,7 +619,8 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
       throw new OwnerFlowError('The approval differs from the policy that you reviewed or from its wallet account.', null, false);
     // The approval is of the creation of this wallet, which the owner asked for with its amount.
     const {signer, signature} = await ownerApproval(chain, {network, sign, onStep}, approval.message, account,
-      intent('create_wallet', {amount}), {then: 'Resume to read it again.', prompt: 'Sign the approval of the policy in your wallet…'});
+      intent('create_wallet', {amount, ...(keypairInstance === undefined ? {} : {installation: keypairInstance})}),
+      {then: 'Resume to read it again.', prompt: 'Sign the approval of the policy in your wallet…'});
     await ask('micro/allocation/confirm', {id: policyId, revision: fields.revision, sourceApproval: [{signer, signature}]});
     receipts.push({policyId, action: APPROVE_POLICY, status: 'confirmed', transactionHash: ''});
   };
@@ -688,7 +692,12 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
       const named = object(reply.installation) ? reply.installation : {};
       const server = typeof named.server === 'string' ? named.server : typeof reply.server === 'string' ? reply.server
         : setUpServer(journal, setUpKey, {policyId, agent, wallet});
-      keypairInstallation = {wallet, agent, server};
+      // The policy instance of the installation. A keypair wallet's instance is the server's name of the installation,
+      // which the policy's own record holds, not one that the wallet account implies: the approval names it, and the
+      // rail holds the approval to the instance that it gets here and that the owner's intent states.
+      const text = value => typeof value === 'string' && value ? value : undefined;
+      keypairInstance = text(installation) ?? text(named.installation) ?? text(named.policyInstance);
+      keypairInstallation = {wallet, agent, server, ...(keypairInstance === undefined ? {} : {policyInstance: keypairInstance})};
       // A rail that holds the approval and the funding step to the installation needs its server. Without one, nothing
       // is prepared or signed: the rail would refuse each step as another installation's.
       if (server === undefined && chain.approval && approvalTakesIntent(chain) && (reply.approved !== true || !funded(journal, fundedKey, identity)))
@@ -844,8 +853,10 @@ async function runUpdate(chain, {network, ask, sign, journal, key, policyId, own
     // at exactly its requested value, and every other value as it is installed.
     if (!installed || !object(installed.params))
       throw new OwnerFlowError('The installed policy that you reviewed is missing.', null, false);
-    // The installation of the wallet: the agent of the change and the server that the installed policy names.
-    const held = {wallet: installed.wallet, agent, server: installed.server};
+    // The installation of the wallet: the agent of the change, the server that the installed policy names and the
+    // policy instance that the host states, which the owner's intent of the approval states too.
+    const held = {wallet: installed.wallet, agent, server: installed.server,
+      ...(typeof installation === 'string' && installation ? {policyInstance: installation} : {})};
     if (!chain.approval.holds(fields, installed.wallet, {source: installed.source, rules: installed.rules, params: {...installed.params, ...params}, tier: installed.tier, asset}, held))
       throw new OwnerFlowError('The approval names another policy or other values than this change.', null, false);
     const {signer, signature} = await ownerApproval(chain, {network, sign, onStep}, message, fields.wallet,

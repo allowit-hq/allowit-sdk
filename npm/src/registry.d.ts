@@ -180,7 +180,8 @@ export interface InstallAndFundInput {
   amount: string;
   /**
    * The identifier of the policy's installation, as the policy's own record names it. A rail whose wallet address
-   * follows from the owner's account and this identifier signs no step on another wallet.
+   * follows from the owner's account and this identifier signs no step on another wallet. Without it, the approval of a
+   * keypair wallet states the identifier that the deployment's installation names.
    */
   installation?: string;
   /**

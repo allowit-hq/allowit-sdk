@@ -1659,7 +1659,7 @@ test('a keypair wallet set up in an earlier run is approved with the setup\'s se
   const resumed = [];
   const result = await installAndFund({...input, sign: ownerSigns(resumed)}, chain);
   assert.deepEqual([resumed, result.receipts.map(r => r.action), state.approved], [['approve_policy'], ['approve_policy'], true]);
-  assert.deepEqual(held, [['holds', {wallet: state.wallet, agent, server: SERVER}]]);
+  assert.deepEqual(held, [['holds', {wallet: state.wallet, agent, server: SERVER, policyInstance: hash(4)}]]);
   assert.equal(calls.filter(([path]) => path === 'native/owner/prepare').length, 0);
   // Without the funded marker, the funding step is held to the same installation.
   held.length = 0;
@@ -1670,7 +1670,8 @@ test('a keypair wallet set up in an earlier run is approved with the setup\'s se
   const refilled = [];
   await installAndFund({...input, ask: refill, sign: ownerSigns(refilled)}, chain);
   assert.deepEqual(refilled, ['approve_policy', 'fund']);
-  assert.deepEqual(held, [['checkAsset', {wallet: state.wallet, agent, server: SERVER}], ['holds', {wallet: state.wallet, agent, server: SERVER}]]);
+  const both = {wallet: state.wallet, agent, server: SERVER, policyInstance: hash(4)};
+  assert.deepEqual(held, [['checkAsset', both], ['holds', both]]);
   // Another journal holds no setup of this wallet and the service names no server: nothing is prepared or signed.
   state.approved = false;
   const other = [], before = calls.length;
@@ -1680,6 +1681,47 @@ test('a keypair wallet set up in an earlier run is approved with the setup\'s se
   assert.deepEqual(world.created, [state.wallet]);
 });
 
+test('a keypair wallet\'s approval is held to the policy instance that the deployment names, and the intent states it', async () => {
+  // The server names a keypair wallet's installation in the policy's own record: an approval names that instance, and
+  // not one that the wallet account implies. A rail holds the approval to the instance that the hook gets, and its
+  // element to the intent's installation.
+  const run = async ({named, stated}) => {
+    const held = [], seen = [];
+    const {chain} = holdingRail(SERVER, held);
+    const holds = chain.approval.holds;
+    chain.approval = {...chain.approval, holds: (fields, wallet, policy, installation) =>
+      holds(fields, wallet, policy, installation) && fields.policyInstance === installation.policyInstance};
+    const {ask, state} = keypairService({message: undefined});
+    const engine = async (path, body) => {
+      const reply = await ask(path, body);
+      if (path === 'native/deploy/prepare')
+        return {policyId, installed: true, approved: reply.approved, walletKind: 'native', wallet: reply.wallet, installation: {wallet: reply.wallet, agent, ...named}};
+      if (path === 'native/approval' && reply.required) return {...reply, message: approvalMessage({wallet: state.wallet, policyInstance: hash(4)})};
+      return reply;
+    };
+    const outcome = await installAndFund({ask: engine, sign: intents(seen), journal: journalOf(), key: 'instance', policyId, agent, amount, reviewed: reviewed(),
+      walletKind: 'native', ...(stated === undefined ? {} : {installation: stated}), onStep() {}}, chain).then(() => 'approved', error => error);
+    return {outcome, held, approval: seen.find(([action]) => action === 'approve_policy')?.[1], approved: state.approved};
+  };
+  // The engine's word for it is `installation`; a reply may also call it `policyInstance`.
+  for (const named of [{installation: hash(4)}, {policyInstance: hash(4)}]) {
+    const {outcome, held, approval, approved} = await run({named});
+    assert.deepEqual([outcome, approved], ['approved', true]);
+    assert.deepEqual(held, [['holds', {wallet: 'WALLET-1', agent, server: SERVER, policyInstance: hash(4)}]]);
+    assert.equal(approval.installation, hash(4));
+    assert.equal(approval.action, 'create_wallet');
+  }
+  // The host's own identifier comes first: an approval of another instance than the host's is never signed.
+  const other = await run({named: {installation: hash(4)}, stated: hash(5)});
+  assert.ok(other.outcome instanceof OwnerFlowError && /approval differs/.test(other.outcome.message));
+  assert.deepEqual([other.held, other.approval, other.approved], [[['holds', {wallet: 'WALLET-1', agent, server: SERVER, policyInstance: hash(5)}]], undefined, false]);
+  // A deployment that names no instance leaves the hook and the intent without one. This fake rail then refuses the
+  // approval, as a rail did that took the instance that the wallet account implies.
+  const none = await run({named: {}});
+  assert.ok(none.outcome instanceof OwnerFlowError);
+  assert.deepEqual([none.held, none.approval], [[['holds', {wallet: 'WALLET-1', agent, server: SERVER}]], undefined]);
+});
+
 test('a keypair change hands the installation to the rail and the change to the signer of its approval', async () => {
   const {chain} = keypairRail({owners: new Map([['WALLET-1', OWNER]])}), seen = [], installations = [];
   const holds = chain.approval.holds;
@@ -1687,7 +1729,7 @@ test('a keypair change hands the installation to the rail and the change to the 
   const result = await updateParams({ask: approvals(approvalMessage(), [done]).ask, sign: intents(seen), journal: journalOf(), key: 'native-change', policyId,
     walletKind: 'native', agent, installation: hash(4), params: change, installed: {...installed('WALLET-1'), server: SERVER}, onStep() {}}, chain);
   assert.equal(result.done, true);
-  assert.deepEqual(installations, [{wallet: 'WALLET-1', agent, server: SERVER}]);
+  assert.deepEqual(installations, [{wallet: 'WALLET-1', agent, server: SERVER, policyInstance: hash(4)}]);
   assert.deepEqual(seen, [['approve_policy', {action: 'update_params', owner: OWNER, walletKind: 'native',
     reviewed: {source, params: {...installed('WALLET-1').params, ...change}}, installation: hash(4), wallet: 'WALLET-1', agent}]]);
 });
