@@ -170,13 +170,14 @@ function typedCode(cause) {
  * Asks the rail whether a keypair wallet's bytes move `asset`, the carried asset of the reviewed policy: signed setup
  * bytes, or the funding step that the service prepared. The rail reads and compares the asset. Its refusal reaches the
  * host with the rail's typed code; a saved setup stays saved. A rail without the check cannot
- * confirm either.
+ * confirm either. `installation` is the installation of the wallet (its wallet, agent and server) for a funding step,
+ * which the rail holds the step to; a rail that reads only the asset ignores it.
  */
-async function checkAsset(setup, payload, network, asset) {
+async function checkAsset(setup, payload, network, asset, installation) {
   if (typeof setup?.checkAsset !== 'function')
     throw new OwnerFlowError('This network cannot check the asset of the wallet\'s transaction. A saved setup stays saved.', ASSET_MISMATCH, false);
   try {
-    await setup.checkAsset(payload, network, asset);
+    await (installation === undefined ? setup.checkAsset(payload, network, asset) : setup.checkAsset(payload, network, asset, installation));
   } catch (cause) {
     const code = object(cause) && typeof cause.code === 'string' ? cause.code : ASSET_MISMATCH;
     throw new OwnerFlowError(cause instanceof Error && cause.message ? cause.message : 'The wallet\'s transaction moves another asset than this policy.', code, false, cause);
@@ -202,13 +203,14 @@ function sameAmount(signed, amount) {
 }
 
 /**
- * Reads a retained signed setup of a keypair wallet when the service reports it installed. True when the setup created
- * `wallet` for this agent with this funding amount: the server registers a wallet only after the network confirmed its
- * setup, so that setup funded it. False when nothing is retained. Any other retained setup stays saved and is refused:
- * it names other inputs, and funding again under them could move the owner's funds twice.
+ * Reads a retained signed setup of a keypair wallet when the service reports it installed. The setup as the rail reads
+ * its signed bytes when it created `wallet` for this agent with this funding amount: the server registers a wallet only
+ * after the network confirmed its setup, so that setup funded it. Null when nothing is retained. Any other retained
+ * setup stays saved and is refused: it names other inputs, and funding again under them could move the owner's funds
+ * twice.
  */
 async function retainedSetup(chain, raw, network, wallet, identity, asset) {
-  if (raw === null) return false;
+  if (raw === null) return null;
   let value;
   try {
     value = JSON.parse(raw);
@@ -218,7 +220,21 @@ async function retainedSetup(chain, raw, network, wallet, identity, asset) {
     || value.amount !== identity.amount || !sameAmount(setup, identity.amount))
     throw changed(identity);
   await checkAsset(chain.keypairSetup, value.signedPayload, network, asset);
-  return true;
+  return setup;
+}
+
+/**
+ * The server of the keypair wallet `wallet` that a setup under this journal key named, or undefined. The record outlives
+ * the signed setup, so a run that stops after the registration and before the owner's approval resumes with the server
+ * that the owner set the wallet up with, also when the service's deployment reply names none.
+ */
+function setUpServer(journal, key, {policyId, agent, wallet}) {
+  let value;
+  try {
+    value = JSON.parse(journal.get(key) ?? 'null');
+  } catch { /* no record */ }
+  return object(value) && value.policyId === policyId && value.agent === agent && value.wallet === wallet && typeof value.server === 'string'
+    ? value.server : undefined;
 }
 
 /**
@@ -297,6 +313,11 @@ async function setUpKeypairWallet(setup, chain, {network, owner, agent, server, 
   } catch (cause) {
     throw failed(cause);
   }
+  // The setup funds the wallet, and no funding step follows it: the signed bytes must move the amount of the request
+  // when the rail reads it from them. Bytes that move another amount, or none, are neither saved nor sent.
+  const signedSetup = setup.read(signedPayload, network);
+  if (!object(signedSetup) || !sameAmount(signedSetup, amount))
+    throw new OwnerFlowError('The signed wallet setup does not move the amount of your request into the wallet. It stays unsent; prepare the setup again.', null, false);
   // The rail reads the signed bytes: a setup of another asset is neither saved nor sent, so it moves nothing.
   await checkAsset(setup, signedPayload, network, asset);
   // The signed bytes are saved before they leave: an unknown result is settled from them, never signed again.
@@ -337,7 +358,7 @@ function saved(journal, key, identity) {
   if (!object(value) || !step || typeof value.signedPayload !== 'string' || !value.signedPayload)
     throw new OwnerFlowError('The saved signed step is unreadable. It stays saved; contact support before signing again.', null, false);
   if (!sameInputs(value, identity)) throw changed(identity);
-  return {step, signedPayload: value.signedPayload, current: value.version === STEP_VERSION};
+  return {step, signedPayload: value.signedPayload, meta: {current: value.version === STEP_VERSION, ...(object(value.installation) ? {installation: value.installation} : {})}};
 }
 
 /** True when the funding or the update of these inputs is confirmed. A marker of other inputs is refused. */
@@ -395,13 +416,15 @@ export function installAndFund(chain, input) {
 /** The parts of one workflow that send, settle and sign its owner steps. */
 function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, policyId, onStep, identity, confirmed}) {
   const receipts = [];
-  const done = (step, receipt, current) => {
-    confirmed(step, current);
+  // `meta` is what the journal saved beside the step: `current`, true when this version saved it, and the installation
+  // of a keypair wallet's funding step.
+  const done = async (step, receipt, meta) => {
+    await confirmed(step, meta);
     journal.remove(key);
     receipts.push(receipt);
   };
   /** Send a saved step. False means that it expired and the journal dropped it. */
-  const submit = async (step, signedPayload, current) => {
+  const submit = async (step, signedPayload, meta) => {
     let receipt;
     try {
       receipt = await ask('native/owner/submit', {policyId, payload: signedPayload});
@@ -412,7 +435,7 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
       const same = about.transactionHash === step.hash && (about.policyId === undefined || about.policyId === policyId);
       if (code === OWNER_TRANSACTION_SETTLED && same) {
         const ledger = await settledLedger(chain, network, step, Number.isSafeInteger(about.ledger) ? about.ledger : undefined, historyPauseMs);
-        done(step, {policyId, action: step.action, status: 'confirmed', transactionHash: step.hash, ledger}, current);
+        await done(step, {policyId, action: step.action, status: 'confirmed', transactionHash: step.hash, ledger}, meta);
         return true;
       }
       if (code === OWNER_TRANSACTION_EXPIRED && same) {
@@ -420,7 +443,7 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
         const record = await chain.expiredRecord(network, step.hash, signedPayload).catch(() => {throw unchecked();});
         if (record) {
           // The transaction applied before its time bound, so the step is done and is never signed again.
-          done(step, {policyId, action: step.action, status: 'confirmed', transactionHash: step.hash, ledger: record.ledger}, current);
+          await done(step, {policyId, action: step.action, status: 'confirmed', transactionHash: step.hash, ledger: record.ledger}, meta);
           return true;
         }
         journal.set(ownerArchiveKey(key, step.hash), JSON.stringify({step, signedPayload}));
@@ -444,7 +467,7 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
       || receipt.transactionHash !== step.hash)
       throw new OwnerFlowError('The network did not confirm the signed owner step.', null, false);
     const ledger = await settledLedger(chain, network, step, receipt.ledger, historyPauseMs);
-    done(step, {...receipt, ledger}, current);
+    await done(step, {...receipt, ledger}, meta);
     return true;
   };
   /** Settle the saved signed step, if the journal holds one, before anything else is prepared. */
@@ -452,18 +475,23 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
     const pending = saved(journal, key, identity);
     if (pending) {
       onStep('Checking the saved signed step…');
-      if (!await submit(pending.step, pending.signedPayload, pending.current)) onStep('The saved step can never apply. Preparing a new one…');
+      if (!await submit(pending.step, pending.signedPayload, pending.meta)) onStep('The saved step can never apply. Preparing a new one…');
     }
   };
-  /** Signs one transaction step with what the owner asked for (`intent`), then sends it. */
-  const signAndSubmit = async (step, intent) => {
+  /**
+   * Signs one transaction step with what the owner asked for (`intent`), then sends it. `data` holds what else the
+   * signer hands to the rail's element with the step, when the workflow has it: `installed`, the wallet's stored
+   * settings before a change of its values. `installation` is the installation of a keypair wallet whose funding step
+   * this is: the journal saves it beside the step, so the rail can read the step again once the network confirms it.
+   */
+  const signAndSubmit = async (step, intent, data, installation) => {
     if (step.expiresAt <= Math.floor(Date.now() / 1000)) throw new OwnerFlowError('The prepared owner step already expired. Resume to prepare a new one.', null, true);
     onStep(`Sign ${step.action.replace(/_/g, ' ')} in your wallet…`);
-    const signedPayload = await sign(step, intent);
+    const signedPayload = await (data === undefined ? sign(step, intent) : sign(step, intent, data));
     if (typeof signedPayload !== 'string' || !signedPayload) throw new OwnerFlowError('Your wallet did not return the signed step.', null, false);
-    journal.set(key, JSON.stringify({step, signedPayload, ...identity, version: STEP_VERSION}));
+    journal.set(key, JSON.stringify({step, signedPayload, ...identity, version: STEP_VERSION, ...(installation === undefined ? {} : {installation})}));
     onStep('Waiting for the network to confirm…');
-    if (!await submit(step, signedPayload, true)) throw new OwnerFlowError('The network did not take the signed step. Resume to prepare a new one.', null, true);
+    if (!await submit(step, signedPayload, {current: true, ...(installation === undefined ? {} : {installation})})) throw new OwnerFlowError('The network did not take the signed step. Resume to prepare a new one.', null, true);
   };
   return {receipts, settleSaved, signAndSubmit};
 }
@@ -471,20 +499,31 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
 /**
  * The owner's signature of a keypair wallet's approval message: one message signature, and no transaction. Only the
  * signature of the wallet's owner, as the network names it, is kept: another account's signature would be refused and
- * sent again forever.
+ * sent again forever. On a rail whose approval is held to the wallet's installation (`approvalTakesIntent`), the
+ * signer gets the approval step with `intent`, what the owner asked for: the creation of the wallet or the change of
+ * its values, and the rail's element refuses an approval that differs before the wallet opens. Another rail's element
+ * states an intent only for a transaction step and refuses an approval that comes with one: its signer gets the step
+ * alone, as before.
  */
-async function ownerApproval(chain, {network, sign, onStep}, message, wallet, {then, prompt}) {
+async function ownerApproval(chain, {network, sign, onStep}, message, wallet, intent, {then, prompt}) {
   const signer = await chain.approval.walletOwner(network, wallet).catch(() => null);
   if (typeof signer !== 'string' || !signer)
     throw new OwnerFlowError(`The owner of the wallet account could not be read from the network. ${then}`, null, true);
   onStep(prompt);
   const step = chain.approval.step(message);
-  const signature = signatureBytes(await sign(step));
+  const signature = signatureBytes(await (approvalTakesIntent(chain) ? sign(step, intent) : sign(step)));
   if (!chain.approval.signedBy(signer, step.hash, signature))
     // The check shows that the owner's signature is absent. It does not show who signed, so the text names no other signer.
     throw new OwnerFlowError('The signature that your wallet returned is not the owner account\'s signature of this approval. Select the owner account in your wallet and sign again.', WALLET_SIGNING_FAILED, false);
   return {signer, signature};
 }
+/**
+ * Whether the rail's element compares an approval of a keypair wallet with the owner's intent. Core's `approval.holds`
+ * takes three arguments. A rail whose approval is held to the wallet's installation takes it as a fourth one, and its
+ * element signs an approval only with the intent; a rail with Core's three-argument hook states no intent with an
+ * approval and its element refuses one that comes with it. No registry entry states this otherwise.
+ */
+const approvalTakesIntent = chain => chain.approval.holds.length >= 4;
 const noApproval = () => new OwnerFlowError('This network signs no policy approval.', null, false);
 
 /**
@@ -514,10 +553,28 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   const identity = {policyId, agent, amount, ...(asset === null ? {} : {asset: canonical(asset)})};
   const {receipts, settleSaved, signAndSubmit} = stepper(chain, {network, historyPauseMs, ask, sign, journal, key, policyId, onStep, identity,
     // A confirmed funding is recorded before its signed bytes leave the journal. A contract wallet's creation funds it
-    // in the same transaction, when this version saved it: an earlier version's creation funded nothing.
-    confirmed: (step, current) => {
+    // in the same transaction, when this version saved it: an earlier version's creation funded nothing. A keypair
+    // wallet's funding step funds it only when the rail reads it as a step that moves the amount into the wallet.
+    confirmed: async (step, {current, installation: stepInstallation}) => {
+      if (step.action === 'fund' && walletKind === 'native' && !await movesFunds(step, stepInstallation)) return;
       if (step.action === 'fund' || step.action === 'create_wallet' && current) journal.set(fundedKey, JSON.stringify(identity));
     }});
+  /**
+   * True when the rail takes a keypair wallet's confirmed funding step as one that moves tokens into the wallet: its
+   * `checkAsset` reads the step that the service prepared, with the installation that the journal saved beside it. A
+   * rail whose refill can be an approval alone refuses such a step there, and takes only a refill that moves the
+   * amount and raises the allowance by it. A step that the rail refuses, or saved without the installation that the
+   * rail needs, funded nothing that this run can show: the workflow prepares a funding again.
+   */
+  const movesFunds = async (step, stepInstallation) => {
+    try {
+      await checkAsset(chain.keypairSetup, step.payload, network, asset, stepInstallation);
+      return true;
+    } catch {
+      onStep('The confirmed funding step moved no tokens into the wallet. Preparing a funding…');
+      return false;
+    }
+  };
   // A saved step or a funded marker of other inputs is refused before anything is sent.
   saved(journal, key, identity);
   funded(journal, fundedKey, identity);
@@ -529,6 +586,12 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   let wallet;
   // True when the deployment names a keypair wallet: its funding step pays the reviewed asset, which the rail checks.
   let keypairWallet = false;
+  // The installation of a keypair wallet: its wallet, the agent of this run and the server that the service names for
+  // it, and its policy instance when one is named. The rail holds the approval and the funding step to it.
+  let keypairInstallation;
+  // The policy instance of that installation (Core's `OwnerIntent.installation`): the host's, else the one that the
+  // service names for the installed wallet. The owner's intent of the approval states it.
+  let keypairInstance;
   /** The funding step of this policy, as the service prepares it; a keypair wallet's step is checked by the rail. */
   const prepareFunding = async () => {
     onStep('Preparing the funding…');
@@ -536,7 +599,7 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     const step = stepOf(funding?.step);
     if (!object(funding) || funding.policyId !== policyId || !step || step.action !== 'fund') throw new OwnerFlowError('The funding reply differs from this policy.', null, false);
     // A keypair wallet is funded in the asset of the reviewed policy: the rail checks the step before the owner signs.
-    if (keypairWallet) await checkAsset(chain.keypairSetup, step.payload, network, asset);
+    if (keypairWallet) await checkAsset(chain.keypairSetup, step.payload, network, asset, keypairInstallation);
     return step;
   };
   // The funding step of a keypair wallet that still needs it, prepared and checked before the owner signs anything.
@@ -544,6 +607,8 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   // True once this run set up the wallet account of a keypair policy: the deployment then names the wallet.
   let keypairSetUp = false;
   const walletSetupKey = `${key}:wallet-setup`;
+  // The wallet, agent and server of the wallet account that a run under this key set up. It stays in the journal.
+  const setUpKey = `${key}:wallet-server`;
   /** Creates and funds the agent's wallet account with one owner signature, and registers it for this policy. */
   const setUpWallet = async details => {
     const roles = object(details) ? details : {};
@@ -559,6 +624,7 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     const setup = await setUpKeypairWallet(chain.keypairSetup, chain,
       {network, owner: roles.owner, agent, server: roles.server, amount, asset, sign, intent: setupIntent, onStep, journal, key: walletSetupKey});
     receipts.push({policyId, action: SET_UP_WALLET, status: 'confirmed', transactionHash: setup.transactionHash, ledger: setup.ledger});
+    journal.set(setUpKey, JSON.stringify({policyId, agent, wallet: setup.wallet, server: roles.server}));
     onStep('Registering the wallet…');
     const registered = await ask('native/register', {configuration: setup.configuration, policyId});
     if (!object(registered) || registered.registered !== true || registered.wallet !== setup.wallet || registered.policyId !== policyId)
@@ -574,9 +640,12 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     if (!chain.approval) throw noApproval();
     const fields = chain.approval.read(approval.message, network);
     if (!reviewed) throw new OwnerFlowError('The policy that you reviewed is missing.', null, false);
-    if (!fields || fields.policyId !== policyId || fields.wallet !== account || !chain.approval.holds(fields, account, {...reviewed, asset}))
+    if (!fields || fields.policyId !== policyId || fields.wallet !== account
+      || !chain.approval.holds(fields, account, {...reviewed, asset}, keypairInstallation))
       throw new OwnerFlowError('The approval differs from the policy that you reviewed or from its wallet account.', null, false);
+    // The approval is of the creation of this wallet, which the owner asked for with its amount.
     const {signer, signature} = await ownerApproval(chain, {network, sign, onStep}, approval.message, account,
+      intent('create_wallet', {amount, ...(keypairInstance === undefined ? {} : {installation: keypairInstance})}),
       {then: 'Resume to read it again.', prompt: 'Sign the approval of the policy in your wallet…'});
     await ask('micro/allocation/confirm', {id: policyId, revision: fields.revision, sourceApproval: [{signer, signature}]});
     receipts.push({policyId, action: APPROVE_POLICY, status: 'confirmed', transactionHash: ''});
@@ -638,8 +707,27 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
       // before its reply kept the signed setup: when it names this wallet, agent and amount, the setup funded it, and
       // that funding is recorded before the setup leaves the journal. What remains is the owner's approval of the
       // policy. A wallet account that this workflow did not fund is funded below.
-      if (await retainedSetup(chain, journal.get(walletSetupKey), network, wallet, identity, asset)) journal.set(fundedKey, JSON.stringify(identity));
+      const retained = await retainedSetup(chain, journal.get(walletSetupKey), network, wallet, identity, asset);
+      if (retained) {
+        journal.set(fundedKey, JSON.stringify(identity));
+        if (typeof retained.server === 'string') journal.set(setUpKey, JSON.stringify({policyId, agent, wallet, server: retained.server}));
+      }
       journal.remove(walletSetupKey);
+      // The server of the installation: the one that the service names for it, else the one that a setup under this
+      // journal key named for this wallet and agent.
+      const named = object(reply.installation) ? reply.installation : {};
+      const server = typeof named.server === 'string' ? named.server : typeof reply.server === 'string' ? reply.server
+        : setUpServer(journal, setUpKey, {policyId, agent, wallet});
+      // The policy instance of the installation. A keypair wallet's instance is the server's name of the installation,
+      // which the policy's own record holds, not one that the wallet account implies: the approval names it, and the
+      // rail holds the approval to the instance that it gets here and that the owner's intent states.
+      const text = value => typeof value === 'string' && value ? value : undefined;
+      keypairInstance = text(installation) ?? text(named.installation) ?? text(named.policyInstance);
+      keypairInstallation = {wallet, agent, server, ...(keypairInstance === undefined ? {} : {policyInstance: keypairInstance})};
+      // A rail that holds the approval and the funding step to the installation needs its server. Without one, nothing
+      // is prepared or signed: the rail would refuse each step as another installation's.
+      if (server === undefined && chain.approval && approvalTakesIntent(chain) && (reply.approved !== true || !funded(journal, fundedKey, identity)))
+        throw new OwnerFlowError('The service named no server for the installation of this wallet account, so its approval and funding cannot be checked against it. Resume where the wallet was set up, or once the service names its server.', null, false);
       // A wallet that this run cannot show funded is funded after its approval. Its funding step is checked first, so
       // a refusal of its asset leaves the approval unsigned.
       if (reply.approved !== true && !funded(journal, fundedKey, identity)) pendingFunding = await prepareFunding();
@@ -669,7 +757,8 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   if (!funded(journal, fundedKey, identity)) {
     // A step prepared before the approval is signed while it lasts; past its time bound the service prepares a new one.
     const step = pendingFunding && pendingFunding.expiresAt > Math.floor(Date.now() / 1000) ? pendingFunding : await prepareFunding();
-    await signAndSubmit(step, intent('fund', {wallet, amount}));
+    // A keypair wallet's funding step is saved with its installation: the rail reads it again once it is confirmed.
+    await signAndSubmit(step, intent('fund', {wallet, amount}), undefined, keypairWallet ? keypairInstallation : undefined);
   }
   return {wallet, receipts};
 }
@@ -695,12 +784,26 @@ function canonical(value) {
  * rail's `ownerChain`.
  */
 export function updateParams(chain, input) {
-  // The asset is copied at the call, before the lock: a host that changes its object later changes nothing.
+  // The asset and the stored settings are copied at the call, before the lock: a host that changes its object later
+  // changes nothing.
   const asset = carried(input.installed?.asset);
-  return exclusive(input.key, () => runUpdate(chain, input, asset));
+  return exclusive(input.key, () => runUpdate(chain, input, asset, storedSettings(input)));
 }
 
-async function runUpdate(chain, {network, ask, sign, journal, key, policyId, owner, agent, walletKind, installation, params, expectedRevision, installed, onStep, historyPauseMs = 1_500}, asset) {
+/**
+ * The wallet's stored settings before this change, as the owner reviewed them: the wallet, the configuration revision
+ * that the owner reviewed (`expectedRevision`, which the service checks the change against, and which a vault holds as
+ * its version) and every installed param. A rail's element reads the values before a change of a wallet that keeps
+ * none of them on the network from these settings, and signs only while the network holds that revision. Undefined
+ * when the host states no revision or no installed policy: the element then signs only what it can read itself.
+ */
+function storedSettings({installed, expectedRevision}) {
+  if (!object(installed) || typeof installed.wallet !== 'string' || !object(installed.params) || !Number.isSafeInteger(expectedRevision))
+    return undefined;
+  return {wallet: installed.wallet, revision: expectedRevision, params: JSON.parse(JSON.stringify(installed.params))};
+}
+
+async function runUpdate(chain, {network, ask, sign, journal, key, policyId, owner, agent, walletKind, installation, params, expectedRevision, installed, onStep, historyPauseMs = 1_500}, asset, stored) {
   if (!object(params) || Object.keys(params).length === 0 || Object.keys(params).length > 32)
     throw new OwnerFlowError('Change one to 32 params.', PARAM_INVALID, false);
   if (expectedRevision !== undefined && !(Number.isSafeInteger(expectedRevision) && expectedRevision >= 0))
@@ -777,9 +880,15 @@ async function runUpdate(chain, {network, ask, sign, journal, key, policyId, own
     // at exactly its requested value, and every other value as it is installed.
     if (!installed || !object(installed.params))
       throw new OwnerFlowError('The installed policy that you reviewed is missing.', null, false);
-    if (!chain.approval.holds(fields, installed.wallet, {source: installed.source, rules: installed.rules, params: {...installed.params, ...params}, tier: installed.tier, asset}))
+    // The installation of the wallet: the agent of the change, the server that the installed policy names and the
+    // policy instance that the host states, which the owner's intent of the approval states too.
+    const held = {wallet: installed.wallet, agent, server: installed.server,
+      ...(typeof installation === 'string' && installation ? {policyInstance: installation} : {})};
+    if (!chain.approval.holds(fields, installed.wallet, {source: installed.source, rules: installed.rules, params: {...installed.params, ...params}, tier: installed.tier, asset}, held))
       throw new OwnerFlowError('The approval names another policy or other values than this change.', null, false);
     const {signer, signature} = await ownerApproval(chain, {network, sign, onStep}, message, fields.wallet,
+      intentOf({owner, walletKind, reviewed: {source: installed.source, params: {...installed.params, ...params}}, installation}, asset, UPDATE_PARAMS,
+        {...(typeof installed.wallet === 'string' ? {wallet: installed.wallet} : {}), ...(typeof agent === 'string' && agent ? {agent} : {})}),
       {then: 'Try again.', prompt: 'Sign the approval of the new values in your wallet…'});
     // The signed approval is saved before it leaves: a lost reply is settled from it, never signed again.
     const approval = {...identity, message, signer, signature};
@@ -803,7 +912,8 @@ async function runUpdate(chain, {network, ask, sign, journal, key, policyId, own
       throw new OwnerFlowError('The reply differs from this change.', null, false);
     if (step.action === STAGE_PARAMS && staged >= STAGE_STEPS)
       throw new OwnerFlowError('The service prepared more steps before this change than a change takes. Resume to go on with it.', null, true);
-    await signAndSubmit(step, change);
+    // The signer hands the wallet's stored settings to the rail's element with each step: the values before the change.
+    await signAndSubmit(step, change, stored === undefined ? undefined : {installed: stored});
     if (step.action === UPDATE_PARAMS) return {receipts, done: true};
     prepared = await prepare();
   }

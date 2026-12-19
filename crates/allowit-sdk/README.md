@@ -36,7 +36,7 @@ Rail packages can use common core primitives directly. Core has no dependency on
 | `owner` | Common owner deployment, funding, activation, export and receipt workflows |
 | `profiles` | Verified public exports, portable imports, immutable versions and explicit selection |
 | `execution`, `input` | Shared request orchestration, amount parsing and selected native format checks |
-| `runtime` | Common local execution, caller-owned OperationStore and original-packet recovery |
+| `runtime` | Common local execution, caller-owned OperationStore and original-packet recovery; the server's reads of the rail: `observe_transaction`, `settle_receipt` (with the host's fee), `expense`, `usage`, `redeemable` |
 | `plugins` | Rail plugin registry: `rails`, `for_network`, `by_id`, `networks`; one registration line per vendor in `plugins/registered.rs` |
 | `plugins::testkit` | Feature `testkit`: runs shared tests on every registered rail and applies declared skips |
 | `request`, `typed_request` | Bounded request identifiers, input documents and operation identities |

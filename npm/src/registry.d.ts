@@ -146,12 +146,28 @@ export interface OwnerReceipt {
   ledger?: number;
 }
 /**
- * Shows one step in the `owner-sign` element and resolves with the exact signed payload. `intent` is what the owner
- * asked for with a step that signs a transaction, built by the workflow from its own inputs; the host passes it to the
- * element as `data.intent`, and the rail refuses a step that differs before the wallet opens. A message approval has
- * none: the workflow checks its fields itself.
+ * The settings that a wallet holds before a change of its values, as the owner reviewed them: the wallet, the
+ * configuration revision that the owner reviewed (a vault's version on the network) and every installed param.
  */
-export type OwnerSign = (step: OwnerStep, intent?: OwnerIntent) => Promise<string>;
+export interface StoredSettings {
+  readonly wallet: string;
+  readonly revision: number;
+  readonly params: Readonly<Record<string, ParamValue>>;
+}
+/** What else the host hands to the `owner-sign` element with a step, when the workflow has it. */
+export interface OwnerSignData {
+  /** The wallet's stored settings before a change of its values: the host passes them as `data.installed`. */
+  readonly installed?: StoredSettings;
+}
+/**
+ * Shows one step in the `owner-sign` element and resolves with the exact signed payload. `intent` is what the owner
+ * asked for with the step, built by the workflow from its own inputs. A policy approval gets the creation of the wallet
+ * or the change of its values only on a rail whose `approval.holds` takes the installation; on a rail with Core's
+ * three-argument hook it comes without one. The host passes it to the element as `data.intent`, and a rail that
+ * compares a step with it refuses one that differs before the wallet opens. `data` holds what else the host passes to the
+ * element (`data.installed`); a rail that reads none of it ignores it.
+ */
+export type OwnerSign = (step: OwnerStep, intent?: OwnerIntent, data?: OwnerSignData) => Promise<string>;
 export interface InstallAndFundInput {
   ask: OwnerAsk;
   sign: OwnerSign;
@@ -164,7 +180,8 @@ export interface InstallAndFundInput {
   amount: string;
   /**
    * The identifier of the policy's installation, as the policy's own record names it. A rail whose wallet address
-   * follows from the owner's account and this identifier signs no step on another wallet.
+   * follows from the owner's account and this identifier signs no step on another wallet. Without it, the approval of a
+   * keypair wallet states the identifier that the deployment's installation names.
    */
   installation?: string;
   /**
@@ -207,14 +224,18 @@ export interface UpdateParamsInput {
   installation?: string;
   /** Each changed param with its complete new typed value. */
   params: Record<string, ParamValue>;
-  /** The configuration revision that the owner reviewed, when the host shows one. */
+  /**
+   * The configuration revision that the owner reviewed, when the host shows one. With it the workflow hands the
+   * wallet's stored settings (`installed` at this revision) to the signer of each transaction step of the change.
+   */
   expectedRevision?: number;
   /**
    * The installed policy that the owner reviewed: its wallet, exact source, ordered rules and every value. A rail
    * whose change is an approval of the whole policy signs only this policy with the changed params replaced. `asset`
-   * is the asset that the policy pays in; without one it is the asset of the network itself.
+   * is the asset that the policy pays in; without one it is the asset of the network itself. `server` is the server key
+   * that the installation names: a rail that holds an approval to the wallet's installation refuses one without it.
    */
-  installed?: ReviewedPolicy & {readonly wallet: string; readonly rules: unknown};
+  installed?: ReviewedPolicy & {readonly wallet: string; readonly rules: unknown; readonly server?: string};
   onStep: (text: string) => void;
 }
 /** Typed codes of the owner workflow. `OwnerFlowFailure.code` holds one, another server code or null. */
@@ -302,7 +323,7 @@ export interface ElementData {
   'explorer-link': {network: string; kind: LinkKind; id: string; text?: string};
   amount: {network: string; asset: string; units: string};
   'wallet-sign-in': {network: string; message: string};
-  'owner-sign': {network: string; step: OwnerStep; summary: {label: string; value: string}[]; intent?: OwnerIntent; owner?: string};
+  'owner-sign': {network: string; step: OwnerStep; summary: {label: string; value: string}[]; intent?: OwnerIntent; owner?: string; installed?: StoredSettings};
   /**
    * The owner's answer to a held request: the exact owner review answer message that the wallet of `owner` signs.
    * The element shows the fields of the message.

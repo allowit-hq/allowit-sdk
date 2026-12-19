@@ -1244,3 +1244,62 @@ fn a_host_builds_only_the_signed_source_and_compares_the_code() {
         );
     });
 }
+
+/// A deposit and a redeem are vault operations: a rail that offers one lists it, and checks
+/// the fewest shares or tokens that the wallet takes back. A request without that minimum is
+/// refused, and so is a redeem whose minimum is zero; a positive minimum to a vault passes. A
+/// deposit's minimum is vault shares, which the amount input never takes as zero.
+#[test]
+fn a_vault_operation_needs_a_positive_minimum_on_every_rail_that_offers_it() {
+    use allowit_sdk::input::asset::{Amount, Asset};
+    for (feature, op) in [(Feature::Deposit, "deposit"), (Feature::Redeem, "redeem")] {
+        testkit::each(feature, |rail, fx| {
+            let network = rail.test_support().network;
+            assert!(
+                execution::capabilities(network)
+                    .unwrap()
+                    .operations
+                    .contains(&op),
+                "{} {op}",
+                rail.id()
+            );
+            let minimum = |quantity: u128| match op {
+                "deposit" => Amount {
+                    asset: Asset::Installed,
+                    quantity,
+                    decimals: None,
+                    text: quantity.to_string(),
+                },
+                _ => Amount {
+                    asset: Asset::Token {
+                        code: fx.token.code.into(),
+                        issuer: fx.token.issuer.map(Into::into),
+                    },
+                    quantity,
+                    decimals: Some(fx.token.decimals),
+                    text: format!("{}:{quantity}", fx.token.code),
+                },
+            };
+            let check = |minimum: Option<&Amount>| {
+                execution::check(network, op, &fx.wallet, minimum, false)
+            };
+            assert_eq!(check(None).unwrap_err().code, 2, "{} {op}", rail.id());
+            if op == "redeem" {
+                assert_eq!(
+                    check(Some(&minimum(0))).unwrap_err().code,
+                    2,
+                    "{} {op}",
+                    rail.id()
+                );
+            }
+            check(Some(&minimum(5))).unwrap();
+            // A vault operation takes no extra arguments.
+            assert_eq!(
+                execution::check(network, op, &fx.wallet, Some(&minimum(5)), true)
+                    .unwrap_err()
+                    .code,
+                2
+            );
+        });
+    }
+}

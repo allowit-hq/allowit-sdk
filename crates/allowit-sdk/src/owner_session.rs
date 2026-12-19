@@ -292,7 +292,8 @@ fn cookie(response: &Response, backend: &str) -> Result<Zeroizing<String>> {
 }
 
 /// The error for a non-2xx owner reply. A typed body `{error, code, details}` keeps its `code`,
-/// its bounded `error` text and a bounded `details` object; any other reply is a plain refusal.
+/// its bounded `error` text and a bounded `details` object. An untyped body `{error}`, such as
+/// the server's untyped 409, keeps its bounded `error` text; any other reply is a plain refusal.
 fn refusal(status: u16, body: &[u8]) -> Error {
     let reply: Option<Value> = serde_json::from_slice(body).ok();
     let text = |value: &Value, limit: usize| {
@@ -325,7 +326,7 @@ fn refusal(status: u16, body: &[u8]) -> Error {
                 _ => error,
             }
         }
-        None => Error::api(status, "Owner request was refused"),
+        None => Error::api(status, message),
     }
 }
 
