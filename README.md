@@ -149,6 +149,11 @@ expired and that the network did not confirm is `owner_transaction_unconfirmed`.
 `wallet_signing_failed`; the workflow names no other signer, because the check shows only that the owner's signature
 is absent. `<allowit-rail>` reports a missing element as `rail_element_unavailable`.
 
+The setup of a keypair wallet funds it with the amount of the request in the one transaction that the owner signs,
+so no funding step follows it, and the wallet is recorded as funded once the network confirms the setup and the
+server registers the wallet. Signed setup bytes that the rail reads as moving another amount, or none, are neither
+saved nor sent.
+
 ## Write a portable policy
 
 Policies are synchronous Rust against the `allowit` package:

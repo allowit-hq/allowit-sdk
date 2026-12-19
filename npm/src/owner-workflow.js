@@ -313,6 +313,11 @@ async function setUpKeypairWallet(setup, chain, {network, owner, agent, server, 
   } catch (cause) {
     throw failed(cause);
   }
+  // The setup funds the wallet, and no funding step follows it: the signed bytes must move the amount of the request
+  // when the rail reads it from them. Bytes that move another amount, or none, are neither saved nor sent.
+  const signedSetup = setup.read(signedPayload, network);
+  if (!object(signedSetup) || !sameAmount(signedSetup, amount))
+    throw new OwnerFlowError('The signed wallet setup does not move the amount of your request into the wallet. It stays unsent; prepare the setup again.', null, false);
   // The rail reads the signed bytes: a setup of another asset is neither saved nor sent, so it moves nothing.
   await checkAsset(setup, signedPayload, network, asset);
   // The signed bytes are saved before they leave: an unknown result is settled from them, never signed again.
