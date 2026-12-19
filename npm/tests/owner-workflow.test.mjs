@@ -1627,7 +1627,8 @@ test('a keypair wallet\'s approval and funding are held to its installation: its
   await installAndFund({ask: installedWallet('SERVER-2').ask, sign: ownerSigns(funded), journal: journalOf(), key: 'installed', policyId, agent, amount,
     reviewed: reviewed(), walletKind: 'native', onStep() {}}, chain);
   const installation = {wallet: 'WALLET-9', agent, server: 'SERVER-2'};
-  assert.deepEqual([funded, held], [['approve_policy', 'fund'], [['checkAsset', installation], ['holds', installation]]]);
+  // The rail reads the confirmed funding step again, with the installation that the journal saved beside it.
+  assert.deepEqual([funded, held], [['approve_policy', 'fund'], [['checkAsset', installation], ['holds', installation], ['checkAsset', installation]]]);
   // A service that names another server for the wallet gets no signature: its funding step is refused first.
   const other = installedWallet('SERVER-3'), refused = [];
   const second = installationRail('SERVER-2');
@@ -1671,7 +1672,7 @@ test('a keypair wallet set up in an earlier run is approved with the setup\'s se
   await installAndFund({...input, ask: refill, sign: ownerSigns(refilled)}, chain);
   assert.deepEqual(refilled, ['approve_policy', 'fund']);
   const both = {wallet: state.wallet, agent, server: SERVER, policyInstance: hash(4)};
-  assert.deepEqual(held, [['checkAsset', both], ['holds', both]]);
+  assert.deepEqual(held, [['checkAsset', both], ['holds', both], ['checkAsset', both]]);
   // Another journal holds no setup of this wallet and the service names no server: nothing is prepared or signed.
   state.approved = false;
   const other = [], before = calls.length;

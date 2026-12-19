@@ -152,7 +152,12 @@ is absent. `<allowit-rail>` reports a missing element as `rail_element_unavailab
 The setup of a keypair wallet funds it with the amount of the request in the one transaction that the owner signs,
 so no funding step follows it, and the wallet is recorded as funded once the network confirms the setup and the
 server registers the wallet. Signed setup bytes that the rail reads as moving another amount, or none, are neither
-saved nor sent.
+saved nor sent. A keypair wallet that the journal did not set up is funded by the funding step that the server
+prepares. The journal saves that step with the wallet's installation, and once the network confirms it, the rail's
+`checkAsset` reads it again: the wallet is recorded as funded only when the rail takes it as a funding step. On Solana
+that is a refill that moves the amount into the wallet and raises its allowance by it; an approval alone moves no
+tokens and is refused before signing. A confirmed step that the rail does not take, such as a saved approval of an
+earlier version, records nothing, and the workflow prepares a funding again.
 
 ## Write a portable policy
 

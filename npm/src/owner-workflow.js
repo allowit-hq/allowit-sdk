@@ -358,7 +358,7 @@ function saved(journal, key, identity) {
   if (!object(value) || !step || typeof value.signedPayload !== 'string' || !value.signedPayload)
     throw new OwnerFlowError('The saved signed step is unreadable. It stays saved; contact support before signing again.', null, false);
   if (!sameInputs(value, identity)) throw changed(identity);
-  return {step, signedPayload: value.signedPayload, current: value.version === STEP_VERSION};
+  return {step, signedPayload: value.signedPayload, meta: {current: value.version === STEP_VERSION, ...(object(value.installation) ? {installation: value.installation} : {})}};
 }
 
 /** True when the funding or the update of these inputs is confirmed. A marker of other inputs is refused. */
@@ -416,13 +416,15 @@ export function installAndFund(chain, input) {
 /** The parts of one workflow that send, settle and sign its owner steps. */
 function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, policyId, onStep, identity, confirmed}) {
   const receipts = [];
-  const done = (step, receipt, current) => {
-    confirmed(step, current);
+  // `meta` is what the journal saved beside the step: `current`, true when this version saved it, and the installation
+  // of a keypair wallet's funding step.
+  const done = async (step, receipt, meta) => {
+    await confirmed(step, meta);
     journal.remove(key);
     receipts.push(receipt);
   };
   /** Send a saved step. False means that it expired and the journal dropped it. */
-  const submit = async (step, signedPayload, current) => {
+  const submit = async (step, signedPayload, meta) => {
     let receipt;
     try {
       receipt = await ask('native/owner/submit', {policyId, payload: signedPayload});
@@ -433,7 +435,7 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
       const same = about.transactionHash === step.hash && (about.policyId === undefined || about.policyId === policyId);
       if (code === OWNER_TRANSACTION_SETTLED && same) {
         const ledger = await settledLedger(chain, network, step, Number.isSafeInteger(about.ledger) ? about.ledger : undefined, historyPauseMs);
-        done(step, {policyId, action: step.action, status: 'confirmed', transactionHash: step.hash, ledger}, current);
+        await done(step, {policyId, action: step.action, status: 'confirmed', transactionHash: step.hash, ledger}, meta);
         return true;
       }
       if (code === OWNER_TRANSACTION_EXPIRED && same) {
@@ -441,7 +443,7 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
         const record = await chain.expiredRecord(network, step.hash, signedPayload).catch(() => {throw unchecked();});
         if (record) {
           // The transaction applied before its time bound, so the step is done and is never signed again.
-          done(step, {policyId, action: step.action, status: 'confirmed', transactionHash: step.hash, ledger: record.ledger}, current);
+          await done(step, {policyId, action: step.action, status: 'confirmed', transactionHash: step.hash, ledger: record.ledger}, meta);
           return true;
         }
         journal.set(ownerArchiveKey(key, step.hash), JSON.stringify({step, signedPayload}));
@@ -465,7 +467,7 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
       || receipt.transactionHash !== step.hash)
       throw new OwnerFlowError('The network did not confirm the signed owner step.', null, false);
     const ledger = await settledLedger(chain, network, step, receipt.ledger, historyPauseMs);
-    done(step, {...receipt, ledger}, current);
+    await done(step, {...receipt, ledger}, meta);
     return true;
   };
   /** Settle the saved signed step, if the journal holds one, before anything else is prepared. */
@@ -473,22 +475,23 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
     const pending = saved(journal, key, identity);
     if (pending) {
       onStep('Checking the saved signed step…');
-      if (!await submit(pending.step, pending.signedPayload, pending.current)) onStep('The saved step can never apply. Preparing a new one…');
+      if (!await submit(pending.step, pending.signedPayload, pending.meta)) onStep('The saved step can never apply. Preparing a new one…');
     }
   };
   /**
    * Signs one transaction step with what the owner asked for (`intent`), then sends it. `data` holds what else the
    * signer hands to the rail's element with the step, when the workflow has it: `installed`, the wallet's stored
-   * settings before a change of its values.
+   * settings before a change of its values. `installation` is the installation of a keypair wallet whose funding step
+   * this is: the journal saves it beside the step, so the rail can read the step again once the network confirms it.
    */
-  const signAndSubmit = async (step, intent, data) => {
+  const signAndSubmit = async (step, intent, data, installation) => {
     if (step.expiresAt <= Math.floor(Date.now() / 1000)) throw new OwnerFlowError('The prepared owner step already expired. Resume to prepare a new one.', null, true);
     onStep(`Sign ${step.action.replace(/_/g, ' ')} in your wallet…`);
     const signedPayload = await (data === undefined ? sign(step, intent) : sign(step, intent, data));
     if (typeof signedPayload !== 'string' || !signedPayload) throw new OwnerFlowError('Your wallet did not return the signed step.', null, false);
-    journal.set(key, JSON.stringify({step, signedPayload, ...identity, version: STEP_VERSION}));
+    journal.set(key, JSON.stringify({step, signedPayload, ...identity, version: STEP_VERSION, ...(installation === undefined ? {} : {installation})}));
     onStep('Waiting for the network to confirm…');
-    if (!await submit(step, signedPayload, true)) throw new OwnerFlowError('The network did not take the signed step. Resume to prepare a new one.', null, true);
+    if (!await submit(step, signedPayload, {current: true, ...(installation === undefined ? {} : {installation})})) throw new OwnerFlowError('The network did not take the signed step. Resume to prepare a new one.', null, true);
   };
   return {receipts, settleSaved, signAndSubmit};
 }
@@ -550,10 +553,28 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   const identity = {policyId, agent, amount, ...(asset === null ? {} : {asset: canonical(asset)})};
   const {receipts, settleSaved, signAndSubmit} = stepper(chain, {network, historyPauseMs, ask, sign, journal, key, policyId, onStep, identity,
     // A confirmed funding is recorded before its signed bytes leave the journal. A contract wallet's creation funds it
-    // in the same transaction, when this version saved it: an earlier version's creation funded nothing.
-    confirmed: (step, current) => {
+    // in the same transaction, when this version saved it: an earlier version's creation funded nothing. A keypair
+    // wallet's funding step funds it only when the rail reads it as a step that moves the amount into the wallet.
+    confirmed: async (step, {current, installation: stepInstallation}) => {
+      if (step.action === 'fund' && walletKind === 'native' && !await movesFunds(step, stepInstallation)) return;
       if (step.action === 'fund' || step.action === 'create_wallet' && current) journal.set(fundedKey, JSON.stringify(identity));
     }});
+  /**
+   * True when the rail takes a keypair wallet's confirmed funding step as one that moves tokens into the wallet: its
+   * `checkAsset` reads the step that the service prepared, with the installation that the journal saved beside it. A
+   * rail whose refill can be an approval alone refuses such a step there, and takes only a refill that moves the
+   * amount and raises the allowance by it. A step that the rail refuses, or saved without the installation that the
+   * rail needs, funded nothing that this run can show: the workflow prepares a funding again.
+   */
+  const movesFunds = async (step, stepInstallation) => {
+    try {
+      await checkAsset(chain.keypairSetup, step.payload, network, asset, stepInstallation);
+      return true;
+    } catch {
+      onStep('The confirmed funding step moved no tokens into the wallet. Preparing a funding…');
+      return false;
+    }
+  };
   // A saved step or a funded marker of other inputs is refused before anything is sent.
   saved(journal, key, identity);
   funded(journal, fundedKey, identity);
@@ -736,7 +757,8 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
   if (!funded(journal, fundedKey, identity)) {
     // A step prepared before the approval is signed while it lasts; past its time bound the service prepares a new one.
     const step = pendingFunding && pendingFunding.expiresAt > Math.floor(Date.now() / 1000) ? pendingFunding : await prepareFunding();
-    await signAndSubmit(step, intent('fund', {wallet, amount}));
+    // A keypair wallet's funding step is saved with its installation: the rail reads it again once it is confirmed.
+    await signAndSubmit(step, intent('fund', {wallet, amount}), undefined, keypairWallet ? keypairInstallation : undefined);
   }
   return {wallet, receipts};
 }
