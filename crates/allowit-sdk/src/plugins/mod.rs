@@ -19,6 +19,12 @@ pub fn rails() -> &'static [&'static dyn RailPlugin] {
     registered::RAILS
 }
 
+/// The public catalog readers contributed by the registered rails, in registration order.
+/// Enumerating them performs no I/O.
+pub fn catalog_sources() -> &'static [crate::marketplace::CatalogReader] {
+    registered::CATALOG_READERS
+}
+
 /// Every network of every registered rail, in registration order.
 pub fn networks() -> impl Iterator<Item = &'static RailInfo> {
     rails().iter().flat_map(|rail| rail.networks().iter())
@@ -210,6 +216,12 @@ mod tests {
             }
         }
         assert!(policy_function("allowit", "price").is_none());
+        let sources = catalog_sources();
+        assert!(!sources.is_empty());
+        let mut source_ids = std::collections::BTreeSet::new();
+        for source in sources {
+            assert!(!source.id.is_empty() && source_ids.insert(source.id));
+        }
         // The composed registry lists exactly the registered functions, and each dispatches.
         let registry = policy_registry(&[("allowit", "price")]).unwrap();
         let declared: usize = rails()
