@@ -259,6 +259,9 @@ whose outcome the host does not hold. It signs nothing and takes no key. The hos
 leaves its key in `settle`, what `verify` answered, the identity of what the key signed and the signature, and
 passes them to `observe`. The rail of each network implements the hook.
 
+`plugins::catalog_sources()` enumerates the public sources contributed by registered rails. A host can
+call each reader when it builds a catalog to get entries and a count of skipped upstream records.
+
 `marketplace::search(server, &Query)` and `marketplace::entry(server, id)` read the catalog of one configured
 server over `GET /api/marketplace/search` and `GET /api/marketplace/entry`. The catalog is free to read and
 carries no credential. `Query` filters by `network`, `asset`, `access` (`payment`, `free`, `free_quota`,
