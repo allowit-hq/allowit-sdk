@@ -41,7 +41,7 @@ dependencies = [
 [[package]]
 name = "allowit-solana"
 version = "0.1.0"
-source = "git+https://github.com/allowit-hq/allowit-contracts-solana.git?rev=1f15cbf9f223ab24cb2da35d3ef698a5282230f6#1f15cbf9f223ab24cb2da35d3ef698a5282230f6"
+source = "git+https://github.com/allowit-hq/allowit-contracts-solana.git?rev=a2b4f7afe3dd21e4d47056beb652aba37e6f8f23#a2b4f7afe3dd21e4d47056beb652aba37e6f8f23"
 dependencies = [
  "allowit-core",
  "base64 0.22.1",

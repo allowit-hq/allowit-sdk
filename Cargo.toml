@@ -12,7 +12,7 @@ repository = "https://github.com/allowit-hq/allowit-sdk"
 # revision, so Cargo builds one copy of core and the plugin trait objects match.
 [workspace.dependencies]
 allowit-core = { git = "https://github.com/allowit-hq/allowit-core.git", rev = "7d9d4509a0b2736dbaa316e2692b059d47ad8142", default-features = false }
-allowit-solana = { git = "https://github.com/allowit-hq/allowit-contracts-solana.git", rev = "1f15cbf9f223ab24cb2da35d3ef698a5282230f6" }
+allowit-solana = { git = "https://github.com/allowit-hq/allowit-contracts-solana.git", rev = "a2b4f7afe3dd21e4d47056beb652aba37e6f8f23" }
 allowit-stellar = { git = "https://github.com/allowit-hq/allowit-contracts-stellar.git", rev = "6fa1e653aed0acb6fb7c5176fdbd9815cb065cfe" }
 
 # Every Allowit workspace uses this profile block, so a shared target directory
