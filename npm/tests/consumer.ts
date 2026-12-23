@@ -4,12 +4,13 @@ import type {CatalogEntry, SearchResult, Ranking, ParamValue, AccessKind} from '
 import type {Quantity, Settlement, LimitReport, PaidService, PaymentChallenge, PaymentProof, WalletKindInfo} from '../src/registry.js';
 import type {WalletKindId, AssetDisplay, PaymentLimit, WalletLimits, OperationReports} from '../src/registry.js';
 import type * as Core from '@allowit/core';
-import {installAndFund, rails, OwnerFlowError} from '../src/registry.js';
+import {closesPolicyWalletInOneStep, installAndFund, rails, OwnerFlowError} from '../src/registry.js';
 
 const step: OwnerStep = {action: 'fund', payload: 'p', hash: 'ab'.repeat(32), expiresAt: 1};
 const record: TransactionRecord = {hash: step.hash, ledger: 7, successful: true};
 const chain: OwnerChain = {transaction: async () => record, expiredRecord: async () => null};
 const plugin: RailPlugin | undefined = rails()[0];
+const closes: boolean = closesPolicyWalletInOneStep('fixture:network', 'simple', {network: 'fixture:network', kinds: []});
 const hooks: OwnerChain | undefined = plugin?.ownerChain;
 const input: Omit<InstallAndFundInput, 'ask' | 'sign' | 'journal'> = {key: 'k', policyId: 'p', owner: 'o', agent: 'a', amount: '5', walletKind: 'custom', onStep() {}};
 // @ts-expect-error The workflow takes the wallet kind that the owner reviewed.

@@ -65,6 +65,23 @@ for (const rail of sdk.rails()) {
     if (rail.ownerSignComparesIntent) assert.equal(typeof rail.elements['owner-sign'], 'string');
   });
 
+  test(`${rail.id}: policy wallet close capability follows the registered hook`, () => {
+    for (const n of rail.networks) {
+      for (const kind of sdk.walletKinds()) {
+        const expected = rail.closesPolicyWalletInOneStep?.(n.id, kind.id) === true;
+        assert.equal(sdk.closesPolicyWalletInOneStep(n.id, kind.id), expected);
+        for (const alias of n.aliases) assert.equal(sdk.closesPolicyWalletInOneStep(alias, kind.id), expected);
+      }
+    }
+    assert.equal(sdk.closesPolicyWalletInOneStep('unknown:none', 'simple'), false);
+    const [network] = rail.networks;
+    const kind = sdk.walletKind('simple');
+    const catalogue = {network: network.id, kinds: [], closesPolicyWalletInOneStep: {[kind.id]: true}};
+    assert.equal(sdk.closesPolicyWalletInOneStep(network.id, kind.id, catalogue), true);
+    assert.equal(sdk.closesPolicyWalletInOneStep(network.id, 'custom', catalogue), false);
+    assert.equal(sdk.closesPolicyWalletInOneStep(network.id, kind.id, {...catalogue, network: 'foreign:net'}), false);
+  });
+
   test(`${rail.id}: identity and networks`, () => {
     assert.match(rail.id, /^[a-z][a-z0-9]*$/);
     assert.ok(rail.networks.length > 0);

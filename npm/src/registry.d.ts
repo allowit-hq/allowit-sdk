@@ -91,6 +91,8 @@ export type {
 export interface WalletKindsReply {
   network: string;
   kinds: WalletKindInfo[];
+  /** Server close capability for each registered wallet kind on this network. */
+  closesPolicyWalletInOneStep?: Partial<Record<WalletKindId, boolean>>;
 }
 /** The optional choice that the authoring generate and adopt requests accept at their top level. */
 export interface WalletKindChoice {
@@ -270,6 +272,8 @@ export interface OwnerFlowFailure extends Error {
 export type {OwnerChain, OwnerIntent, OwnerIntentAction, TransactionRecord, ApprovalFields, PreparedKeypairSetup, SignedKeypairSetup, ReviewedPolicy, WalletAsset} from '@allowit/core';
 
 export interface RailPlugin {
+  /** Whether the server closes policy wallets of this kind in one owner step. */
+  closesPolicyWalletInOneStep?(network: string, kind: WalletKindId): boolean;
   readonly id: string;
   readonly networks: readonly RailNetwork[];
   /** Tag names, prefixed `allowit-<id>-`. */
@@ -361,6 +365,8 @@ export function assets(network: string): readonly AssetInfo[];
 export function walletKinds(): readonly WalletKindInfo[];
 export function walletKind(id: unknown): WalletKindInfo | null;
 export function walletKindsFor(network: string): readonly WalletKindInfo[];
+/** Whether the server closes policy wallets of this kind in one owner step. */
+export function closesPolicyWalletInOneStep(network: string, kind: WalletKindId, catalogue?: WalletKindsReply): boolean;
 export function walletKindOf(network: string, document: unknown): WalletKindInfo | null;
 export function walletKindIdOf(document: unknown): WalletKindId | null;
 export function settlementOf(document: unknown): Settlement | null;

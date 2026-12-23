@@ -186,3 +186,26 @@ pub fn step(packet: &crate::runtime::OwnerPacket) -> Result<OwnerStep> {
         &allowit_core::vendor::runtime::OwnerPacket(packet.0.clone()),
     )
 }
+
+/// Payment workflow declared by the registered server rail for this custody.
+pub fn payment_rules(
+    network: &str,
+    custody: Custody,
+) -> crate::error::Result<crate::plugins::PaymentRules> {
+    let network = crate::routing::normalize(network)?;
+    crate::plugins::for_network(network)?
+        .server()
+        .payment_rules(network, custody)
+}
+
+/// Whether the registered server rail closes this policy wallet in one owner step.
+pub fn closes_policy_wallet_in_one_step(network: &str, kind: crate::kinds::WalletKind) -> bool {
+    crate::routing::normalize(network)
+        .ok()
+        .is_some_and(|network| {
+            crate::plugins::for_network(network).is_ok_and(|rail| {
+                rail.server()
+                    .closes_policy_wallet_in_one_step(network, kind)
+            })
+        })
+}

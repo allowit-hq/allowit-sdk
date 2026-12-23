@@ -275,6 +275,10 @@ impl Runtime {
     pub fn current_height(&self) -> Result<u64> {
         self.provider.current_height()
     }
+    /// Verify that the connected endpoint serves this runtime's network.
+    pub fn verify_endpoint(&self) -> Result<()> {
+        self.provider.verify_endpoint()
+    }
     pub fn observe_hash(&self, hash: &[u8; 32]) -> Result<Option<Receipt>> {
         self.provider
             .observe_hash(hash)
@@ -282,7 +286,7 @@ impl Runtime {
     }
     /// The receipt of the transaction that the signed envelope `p` carries, as the rail finds
     /// it, or `None` before the network holds it. A rail that names a transaction by more than
-    /// its hash (a Solana signature) looks it up from the envelope itself; any other rail answers
+    /// its hash looks it up from the envelope itself; any other rail answers
     /// as [`Self::observe_hash`] does for the envelope's transaction hash. The receipt can be of
     /// another transaction under the same name: [`Self::settle_receipt`] refuses that one.
     pub fn observe_transaction(&self, p: &Signed) -> Result<Option<Receipt>> {
@@ -333,6 +337,16 @@ impl Runtime {
         self.provider
             .read_request(&i.0, bytes)
             .map(|p| RequestPacket(p.0))
+    }
+    /// Read live wallet state bound to the exact preparation.
+    pub fn admission_snapshot(
+        &self,
+        i: &Installation,
+        p: &Prepared,
+        a: Option<&Accounting>,
+    ) -> Result<Snapshot> {
+        self.provider
+            .admission_snapshot(&i.0, &native::Prepared(p.0.clone()), a)
     }
     pub fn snapshot(&self, i: &Installation, a: Option<&Accounting>) -> Result<Snapshot> {
         self.provider.snapshot(&i.0, a)
@@ -469,6 +483,11 @@ impl Runtime {
         }
         Ok(status)
     }
+    /// Read the network status of these exact signed bytes.
+    pub fn status(&self, signed: &Signed) -> Result<Status> {
+        self.provider.status(&native::Signed(signed.0.clone()))
+    }
+
     /// Observe only the retained original packet. Cached status grants no settlement authority.
     pub fn recover(&self, store: &mut dyn OperationStore, id: [u8; 32]) -> Result<Status> {
         let (original, _) = store
@@ -479,7 +498,7 @@ impl Runtime {
                 "Retained operation identity differs",
             ));
         }
-        let status = self.provider.status(&native::Signed(original.0.clone()))?;
+        let status = self.status(&original)?;
         store.record(id, &original, status.clone())?;
         Ok(status)
     }
@@ -510,6 +529,25 @@ impl Runtime {
                     .collect()
             })
     }
+    /// Ask for proof sufficient to release a reservation. The observation, if supplied,
+    /// must belong to the exact retained signed packet.
+    pub fn reservation_lapsed(
+        &self,
+        p: &Prepared,
+        signed: Option<&Signed>,
+        observed: Option<Status>,
+    ) -> Result<bool> {
+        let signed = signed.map(|p| native::Signed(p.0.clone()));
+        self.provider
+            .reservation_lapsed(&native::Prepared(p.0.clone()), signed.as_ref(), observed)
+    }
+
+    /// Recheck a retained preparation against the host's current fee ceiling.
+    pub fn check_retained_fee(&self, p: &Prepared, max_fee_units: u128) -> Result<()> {
+        self.provider
+            .check_retained_fee(&native::Prepared(p.0.clone()), max_fee_units)
+    }
+
     /// Whether the prepared operation lapsed: it did not execute, and no envelope that carries
     /// its authorization can execute it any more. `false` means not proven.
     pub fn lapsed(&self, p: &Prepared) -> Result<bool> {
