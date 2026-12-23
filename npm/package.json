@@ -16,9 +16,9 @@
     }
   },
   "dependencies": {
-    "@allowit/core": "github:allowit-hq/allowit-core#6965d415347d4088a6c6f524137ff2e8ca19924a",
-    "@allowit/solana": "github:allowit-hq/allowit-contracts-solana#8254404ff3285d141ef2d00d067c42facf4a6a1e&path:/npm/solana",
-    "@allowit/stellar": "github:allowit-hq/allowit-contracts-stellar#e303f7e61f4f682ca7b08227082488a52c9da660&path:/npm/stellar"
+    "@allowit/core": "github:allowit-hq/allowit-core#7d9d4509a0b2736dbaa316e2692b059d47ad8142",
+    "@allowit/solana": "github:allowit-hq/allowit-contracts-solana#95580500ddcce1ea8e98535b3a8a9164a718bf1e&path:/npm/solana",
+    "@allowit/stellar": "github:allowit-hq/allowit-contracts-stellar#6fa1e653aed0acb6fb7c5176fdbd9815cb065cfe&path:/npm/stellar"
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs"
