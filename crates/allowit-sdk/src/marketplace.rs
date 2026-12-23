@@ -42,7 +42,7 @@ pub const MAX_ENTRY_ID_BYTES: usize = 200;
 pub const ACCEPT: &str = "application/json; allowit-catalog=2";
 const MAX_REPLY_BYTES: usize = 1 << 20;
 
-/// A public catalog feed that a host can read when it builds its catalog.
+/// A public catalog feed that a host can snapshot for a later catalog build.
 pub struct CatalogReader {
     pub id: &'static str,
     /// Returns the entries and the count of skipped or truncated upstream records.
