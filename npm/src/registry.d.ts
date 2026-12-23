@@ -313,7 +313,15 @@ export interface RailPlugin {
     network: string;
     skips: Readonly<Partial<Record<Feature, string>>>;
     /** `accounts`: more valid accounts, each distinct from `address`, for a test that needs several roles. */
-    fixtures: {address: string; invalidAddress: string; txHash: string; asset: string; accounts?: readonly string[]};
+    fixtures: {
+      address: string;
+      invalidAddress: string;
+      txHash: string;
+      asset: string;
+      accounts?: readonly string[];
+      /** Server-declared close kinds by canonical network, checked against the rail crate. */
+      oneStepPolicyWalletClose?: Readonly<Record<string, readonly WalletKindId[]>>;
+    };
   };
 }
 

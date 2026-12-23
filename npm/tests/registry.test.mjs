@@ -65,10 +65,10 @@ for (const rail of sdk.rails()) {
     if (rail.ownerSignComparesIntent) assert.equal(typeof rail.elements['owner-sign'], 'string');
   });
 
-  test(`${rail.id}: policy wallet close capability follows the registered hook`, () => {
+  test(`${rail.id}: browser and server agree on which policy wallets close in one step`, () => {
     for (const n of rail.networks) {
       for (const kind of sdk.walletKinds()) {
-        const expected = rail.closesPolicyWalletInOneStep?.(n.id, kind.id) === true;
+        const expected = fixtures.oneStepPolicyWalletClose?.[n.id]?.includes(kind.id) ?? false;
         assert.equal(sdk.closesPolicyWalletInOneStep(n.id, kind.id), expected);
         for (const alias of n.aliases) assert.equal(sdk.closesPolicyWalletInOneStep(alias, kind.id), expected);
       }

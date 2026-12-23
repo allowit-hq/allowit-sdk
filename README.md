@@ -299,6 +299,12 @@ The `main` branch registers public packages only and builds from public reposito
 
 Shared tests run on every registered rail. `plugins::testkit::each(feature, f)` (feature `testkit`) runs `f` with each rail's fixtures and skips a rail that declares the feature unsupported. Vendor-specific tests live in the vendor repository.
 
+For cross-layer tests, add test-only calls to the rail's `Fixtures::chain` replay. The
+[`plugins::testkit` module](crates/allowit-sdk/src/plugins/testkit.rs) documents the deployment
+outcome call and names the calls for the server's
+[payment and reservation fixtures](https://github.com/allowit-hq/allowit-engine/blob/main/crates/allowit-server/README.md#registered-rail-payment-fixtures).
+Return the deployment workflow's actual document so the SDK can test the owner's typed edits.
+
 Authorization is retained before post-authorization RPC simulation. Signed proof is retained before transmission.
 A failed policy-wallet envelope does not prove that its reusable address authorization cannot execute in another envelope.
 Unknown outcomes preserve their identity and reservation.
