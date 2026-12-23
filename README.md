@@ -95,8 +95,24 @@ Each workflow takes the signed-in owner account (`owner`) and builds Core's `Own
 transaction: the action, the owner, the wallet kind, the reviewed policy (for a change of values, every value after the
 change), the agent's key, the amount, the wallet, the installation's identifier and, for a Custom wallet, the code hash
 of the owner's build. Every value is an input of the workflow or, for a funding, the wallet that the deployment reply names; none comes from the step, its label included. The rail binds a named wallet to the owner's account: a contract wallet by its installation, a wallet account by its own setup transaction. A host that takes an input from a service's reply gives that service the same word in the comparison. The host's `sign(step,
-intent)` passes the intent to the rail's `owner-sign` element as `data.intent`, and the rail refuses a step that
-differs before the wallet opens. A message approval has no intent: the workflow checks its fields itself. A deployment
+intent, data)` passes the intent to the rail's `owner-sign` element as `data.intent`, and the rail refuses a step that
+differs before the wallet opens. A message approval of a keypair wallet's policy gets the same request, the creation
+of the wallet or the change of its values, on a rail whose `approval.holds` takes the wallet's installation as a
+fourth argument; on a rail with Core's three-argument hook the element states an intent only for a transaction, and
+the approval reaches `sign` without one. The workflow also checks its fields itself, with the rail's
+`approval.holds`, held to the wallet's installation: the wallet, the agent and the server that the service names for
+it (`server` of the deployment's installation, else the server of a setup under the same journal key, which the journal
+keeps for its wallet and agent; `installed.server` for a change of values). A deployment that names no server for a
+wallet that the journal did not set up signs no approval and no funding on such a rail. The installation of a keypair
+wallet also names its policy instance (`policyInstance`), the server's name of the installation that the policy's own
+record holds: the host's `installation`, else the identifier that the deployment's installation names (`installation`,
+or `policyInstance`). The owner's intent of the approval states the same identifier as its `installation`, so the rail's
+element compares the approval with it and not with an instance that the wallet account implies. The
+funding step of a keypair wallet goes to the rail's `checkAsset` with the same installation. With `expectedRevision`,
+`updateParams` gives the signer `data.installed`, the wallet's stored settings `{wallet, revision, params}` as the
+owner reviewed them, which the host passes to the element as `data.installed`: a rail whose wallet keeps none of its
+values on the network reads the values before the change from them, and signs only while the network holds that
+revision. A rail that reads none of these ignores them. A deployment
 states one request, the creation of the reviewed wallet, with each step that the service prepares; a rail that
 makes the comparison refuses any other step. Without the owner or the reviewed policy no transaction step reaches the
 host's `sign`. The comparison itself is the rail's: a rail whose element makes none signs the step as before. A rail that makes it
@@ -132,6 +148,16 @@ address without an account is `owner_account_unfunded`, and an owner account tha
 expired and that the network did not confirm is `owner_transaction_unconfirmed`. An approval signature that does not verify for the owner is
 `wallet_signing_failed`; the workflow names no other signer, because the check shows only that the owner's signature
 is absent. `<allowit-rail>` reports a missing element as `rail_element_unavailable`.
+
+The setup of a keypair wallet funds it with the amount of the request in the one transaction that the owner signs,
+so no funding step follows it, and the wallet is recorded as funded once the network confirms the setup and the
+server registers the wallet. Signed setup bytes that the rail reads as moving another amount, or none, are neither
+saved nor sent. A keypair wallet that the journal did not set up is funded by the funding step that the server
+prepares. The journal saves that step with the wallet's installation, and once the network confirms it, the rail's
+`checkAsset` reads it again: the wallet is recorded as funded only when the rail takes it as a funding step. On Solana
+that is a refill that moves the amount into the wallet and raises its allowance by it; an approval alone moves no
+tokens and is refused before signing. A confirmed step that the rail does not take, such as a saved approval of an
+earlier version, records nothing, and the workflow prepares a funding again.
 
 ## Write a portable policy
 
@@ -169,6 +195,9 @@ See the [portable policy reference](docs/policy-reference.md) for source restric
 - `custom_build` serves the build of a Custom wallet. See [Custom wallet build](#custom-wallet-build).
 - `accounting::post_flight(counters, now, usage)` updates the counters that a server keeps for a wallet after one approved operation. It runs Core's standard post-flight (`allowit_core::post_flight`), the one definition that a wallet and the server's policy evaluation also use: the UTC day rolls over, the call counts, the spent units add to the day and the lifetime, the gross amount with its gas adds to the day's volume, and an unpriced operation is marked. Counters of a later day are refused. `accounting::apply_settlement(accounting, evaluated_at, debit, settlement)` applies the operation part of what the rail says a receipt changes (`Runtime::settle_receipt`, Core's `Settlement`): Core's `Settlement::usage_for` counts by the post-flight in the day of the evaluation, and the nonce is the settlement's. For a wallet that counts no gas itself, the server also prices the settlement's `fee_units` with the rail's `price_fee` and charges it with Core's `accounting::charge_fee`, once for each operation and transaction, also when the operation failed. On a final settlement (`Executed` or `Failed`), figures that hold a reserved fee bound for the operation, as a keypair wallet's policy state does when its policy counts the fee, take the price less that reservation (a negative difference releases the unused part), and figures without a reservation take the price. An `Open` settlement charges the price to every figure that it reaches and leaves the reservation whole for the final settlement. The server stores the settlement's gas carry beside the account.
 - `Runtime::settle_receipt` and `Runtime::expense` pass a receipt and an operation's fee ceiling to the rail, which reads what the receipt changes and bounds the operation's expense.
+- `Settlement::host_fee_units` (from `Runtime::settle_receipt`) is the part of the transaction's fee that the server's own key paid and the wallet did not repay. It counts against no limit of the wallet; the server charges it to the request that made the operation, once per settlement that states it. `None` states nothing.
+- `Runtime::redeemable(installation, vault, shares)` is what the rail reads that a vault pays for the wallet's shares; `Runtime::usage(prepared)` is what an operation adds to the figures that the server keeps for a wallet, or `None` for a rail without such a count.
+- `Runtime::observe_transaction(signed)` finds the receipt of the transaction that a signed envelope carries, as its rail names it on its network; a rail without its own lookup answers as `Runtime::observe_hash` does for the envelope's transaction hash. `settle_receipt` refuses a receipt of another transaction.
 
 ## Custom wallet build
 
@@ -269,6 +298,12 @@ The npm package `@allowit/sdk` ([`npm/`](npm/)) is the browser registry. It expo
 The `main` branch registers public packages only and builds from public repositories. The long-lived `staging` branch is `main` plus the registration of private policy packages; it is refreshed by merging `main` into it and is never merged back ([AGENTS.md](AGENTS.md#branches)).
 
 Shared tests run on every registered rail. `plugins::testkit::each(feature, f)` (feature `testkit`) runs `f` with each rail's fixtures and skips a rail that declares the feature unsupported. Vendor-specific tests live in the vendor repository.
+
+For cross-layer tests, add test-only calls to the rail's `Fixtures::chain` replay. The
+[`plugins::testkit` module](crates/allowit-sdk/src/plugins/testkit.rs) documents the deployment
+outcome call and names the calls for the server's
+[payment and reservation fixtures](https://github.com/allowit-hq/allowit-engine/blob/main/crates/allowit-server/README.md#registered-rail-payment-fixtures).
+Return the deployment workflow's actual document so the SDK can test the owner's typed edits.
 
 Authorization is retained before post-authorization RPC simulation. Signed proof is retained before transmission.
 A failed policy-wallet envelope does not prove that its reusable address authorization cannot execute in another envelope.

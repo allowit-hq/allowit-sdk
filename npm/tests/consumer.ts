@@ -4,12 +4,13 @@ import type {CatalogEntry, SearchResult, Ranking, ParamValue, AccessKind} from '
 import type {Quantity, Settlement, LimitReport, PaidService, PaymentChallenge, PaymentProof, WalletKindInfo} from '../src/registry.js';
 import type {WalletKindId, AssetDisplay, PaymentLimit, WalletLimits, OperationReports} from '../src/registry.js';
 import type * as Core from '@allowit/core';
-import {installAndFund, rails, OwnerFlowError} from '../src/registry.js';
+import {closesPolicyWalletInOneStep, installAndFund, rails, OwnerFlowError} from '../src/registry.js';
 
 const step: OwnerStep = {action: 'fund', payload: 'p', hash: 'ab'.repeat(32), expiresAt: 1};
 const record: TransactionRecord = {hash: step.hash, ledger: 7, successful: true};
 const chain: OwnerChain = {transaction: async () => record, expiredRecord: async () => null};
 const plugin: RailPlugin | undefined = rails()[0];
+const closes: boolean = closesPolicyWalletInOneStep('fixture:network', 'simple', {network: 'fixture:network', kinds: []});
 const hooks: OwnerChain | undefined = plugin?.ownerChain;
 const input: Omit<InstallAndFundInput, 'ask' | 'sign' | 'journal'> = {key: 'k', policyId: 'p', owner: 'o', agent: 'a', amount: '5', walletKind: 'custom', onStep() {}};
 // @ts-expect-error The workflow takes the wallet kind that the owner reviewed.
@@ -21,7 +22,10 @@ const ownerIntent: Core.OwnerIntent = {action: 'create_wallet', owner: 'o', wall
 const signing: InstallAndFundInput['sign'] = async (_step, intent) => intent?.action ?? 'message';
 const sameIntent: Same<OwnerIntent, Core.OwnerIntent> = true;
 const signData: ElementData['owner-sign'] = {network: 'n', step, summary: [], intent: ownerIntent, owner: 'o'};
-void [ownerless, signing, sameIntent, signData];
+// With a change of values the signer also gets the wallet's stored settings, which the element takes as `installed`.
+const settled: UpdateParamsInput['sign'] = async (_step, _intent, data) => String(data?.installed?.revision ?? 'none');
+const settingsData: ElementData['owner-sign'] = {...signData, installed: {wallet: 'w', revision: 4, params: {payment_limit: {Int: '1'}}}};
+void [ownerless, signing, sameIntent, signData, settled, settingsData];
 // Core's reviewed policy, with an asset that a host leaves explicitly undefined, is the reviewed input of both workflows.
 const reviewedPolicy: Core.ReviewedPolicy = {source: 's', params: {}, asset: undefined};
 const reviewedInput: Omit<InstallAndFundInput, 'ask' | 'sign' | 'journal'> = {...input, reviewed: reviewedPolicy};
@@ -53,17 +57,18 @@ const sameTypes: [
   Same<WalletLimits, Core.WalletLimits>,
   Same<OperationReports, Core.OperationReports>,
 ] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
-// The owner workflows take Core's reviewed policy. The installed policy is the same type with its wallet, and its rules
-// are required: a field that Core adds or changes reaches both inputs.
+// The owner workflows take Core's reviewed policy. The installed policy is the same type with its wallet and the server
+// of its installation, and its rules are required: a field that Core adds or changes reaches both inputs.
 type Reviewed = NonNullable<InstallAndFundInput['reviewed']>;
 type Installed = NonNullable<UpdateParamsInput['installed']>;
 const reviewedTypes: [
   Same<Reviewed, Core.ReviewedPolicy>,
-  Same<keyof Installed, keyof Core.ReviewedPolicy | 'wallet'>,
-  Same<Omit<Installed, 'wallet' | 'rules'>, Omit<Core.ReviewedPolicy, 'rules'>>,
+  Same<keyof Installed, keyof Core.ReviewedPolicy | 'wallet' | 'server'>,
+  Same<Omit<Installed, 'wallet' | 'rules' | 'server'>, Omit<Core.ReviewedPolicy, 'rules'>>,
   Same<Pick<Installed, 'rules'>, Required<Pick<Core.ReviewedPolicy, 'rules'>>>,
   Same<Pick<Installed, 'wallet'>, {readonly wallet: string}>,
-] = [true, true, true, true, true];
+  Same<Pick<Installed, 'server'>, {readonly server?: string}>,
+] = [true, true, true, true, true, true];
 // @ts-expect-error An installed policy names its rules.
 const noRules: Installed = {wallet: 'w', source: 's', params: {}};
 // A document's reports, all Core's types.

@@ -77,6 +77,19 @@ export function walletKindsFor(network) {
 }
 
 /**
+ * Whether the server closes policy wallets of this kind in one owner step. The optional reply
+ * from GET /api/wallet-kinds supplies the server's registered capability for this network.
+ */
+export function closesPolicyWalletInOneStep(network, kind, catalogue) {
+  const hit = lookup(network);
+  if (!hit || !WALLET_KIND_IDS.has(kind)) return false;
+  if (catalogue !== undefined) {
+    return catalogue?.network === hit.network.id && catalogue.closesPolicyWalletInOneStep?.[kind] === true;
+  }
+  return hit.rail.closesPolicyWalletInOneStep?.(hit.network.id, kind) === true;
+}
+
+/**
  * The kind that a policy, draft, wallet profile or installation binds, or null when it binds none.
  * The document's rail reads its own binding, so hosts never read a rail-specific field.
  */

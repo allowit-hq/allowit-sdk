@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {ASSET_MISMATCH, installAndFund, OwnerFlowError} from '../src/owner-workflow.js';
+
+const policyId = 'policy-1', key = 'flow:owner:1', amount = '5';
+const network = 'fixture:network';
+const asset = {symbol: 'TOKEN', issuer: 'ISSUER'};
+const owner = {address: 'OWNER'}, agent = 'AGENT', server = 'SERVER', wallet = 'WALLET';
+const validUntil = () => Math.floor(Date.now() / 1000) + 300;
+
+const keypairSetup = {
+  read(payload) {
+    const signed = JSON.parse(payload);
+    return signed.kind === 'setup' ? signed : null;
+  },
+  checkAsset(payload, net, expected, installation) {
+    assert.equal(net, network);
+    assert.deepEqual(expected, asset);
+    const step = JSON.parse(payload);
+    if (step.kind === 'setup') return;
+    if (step.kind !== 'refill' || installation?.wallet !== wallet)
+      throw Object.assign(new Error('The step moves no funds into the installed wallet.'), {code: ASSET_MISMATCH});
+  },
+  configuration: () => ({wallet}),
+};
+
+function signedSetup(funding) {
+  const setup = {kind: 'setup', hash: 'a'.repeat(64), validUntil: validUntil(),
+    owner: owner.address, wallet, agent, server, asset, amount: funding};
+  return {...setup, payload: JSON.stringify(setup)};
+}
+
+function journalOf(entries = {}) {
+  const map = new Map(Object.entries(entries));
+  return {map, get: k => map.get(k) ?? null, set: (k, v) => void map.set(k, v), remove: k => void map.delete(k)};
+}
+
+/**
+ * The rail's hooks with a stub network: the rail reads and checks signed setup bytes, `prepare` hands out `setup`, and
+ * the network holds every sent setup as successful.
+ */
+function chainOf(setup) {
+  const world = {sent: []};
+  const setupHooks = {
+    ...keypairSetup,
+    prepare: async input => {
+      assert.deepEqual([input.network, input.owner, input.agent, input.server, input.amount, input.asset], [network, owner.address, agent, server, amount, asset]);
+      return {wallet: keypairSetup.read(setup.payload, network).wallet,
+        step: {action: 'set_up_wallet', payload: 'unsigned-setup', hash: setup.hash, expiresAt: setup.validUntil},
+        complete: ownerSigned => (assert.equal(ownerSigned, 'owner-signature'), setup.payload)};
+    },
+    send: async (net, signedPayload, hash) => (world.sent.push(hash), 9),
+  };
+  const chain = {
+    transaction: async (net, hash) => world.sent.includes(hash) ? {hash, ledger: 9, successful: true} : 'missing',
+    expiredRecord: async () => null,
+    keypairSetup: setupHooks,
+  };
+  return {world, chain};
+}
+
+/** A service for one Native policy: the setup requirement, the registration and an installed, approved wallet. */
+function service() {
+  const calls = [], state = {wallet: null};
+  const ask = async (path, body) => {
+    calls.push([path, body]);
+    if (path === 'native/deploy/prepare') {
+      if (!state.wallet) throw Object.assign(new Error('wallet_setup_required'), {status: 409, code: 'wallet_setup_required',
+        details: {walletKind: 'native', policyId, network: network, owner: owner.address, agent, server}});
+      return {policyId, installed: true, approved: true, walletKind: 'native', wallet: state.wallet, installation: {wallet: state.wallet, server}};
+    }
+    if (path === 'native/register') {
+      state.wallet = body.configuration.wallet;
+      return {registered: true, wallet: state.wallet, policyId: body.policyId};
+    }
+    throw new Error(`The service prepares no ${path} here.`);
+  };
+  return {ask, calls, state};
+}
+
+const run = (chain, ask, journal) => installAndFund(chain, {network: network, ask, sign: async () => 'owner-signature', journal, key, policyId,
+  owner: owner.address, agent, amount, walletKind: 'native', reviewed: {source: 's', params: {}, asset: asset}, historyPauseMs: 0, onStep() {}});
+
+test('a Native setup that moves the reviewed amount funds the wallet, and no funding step follows', async () => {
+  const setup = signedSetup('5'), {world, chain} = chainOf(setup), {ask, calls} = service(), journal = journalOf();
+  const result = await run(chain, ask, journal);
+  assert.deepEqual(world.sent, [setup.hash]);
+  assert.deepEqual(result.receipts.map(r => r.action), ['set_up_wallet']);
+  // The setup moved the funds, and only then is the wallet recorded as funded: no funding step is prepared.
+  assert.ok(journal.get(`${key}:funded`));
+  assert.equal(calls.some(([path]) => path === 'native/owner/prepare'), false);
+});
+
+test('a Native setup that moves no tokens is neither sent nor recorded as funded', async () => {
+  const setup = signedSetup('0'), {world, chain} = chainOf(setup), {ask, calls} = service(), journal = journalOf();
+  await assert.rejects(run(chain, ask, journal), error => error instanceof OwnerFlowError && /does not move the amount/.test(error.message) && error.retry === false);
+  assert.deepEqual(world.sent, []);
+  assert.equal(journal.get(`${key}:funded`), null);
+  assert.equal(journal.get(`${key}:wallet-setup`), null);
+  assert.equal(calls.some(([path]) => path === 'native/register'), false);
+});
+
+test('a saved Native setup that moves no tokens stays saved and is not recorded as funded', async () => {
+  const setup = signedSetup('0'), {world, chain} = chainOf(setup), {ask, calls} = service();
+  const saved = JSON.stringify({hash: setup.hash, signedPayload: setup.payload, owner: owner.address, agent, server, amount});
+  const journal = journalOf({[`${key}:wallet-setup`]: saved});
+  await assert.rejects(run(chain, ask, journal), error => error instanceof OwnerFlowError && /another agent key or amount/.test(error.message));
+  assert.deepEqual(world.sent, []);
+  assert.equal(journal.get(`${key}:wallet-setup`), saved);
+  assert.equal(journal.get(`${key}:funded`), null);
+  assert.equal(calls.some(([path]) => path === 'native/register'), false);
+});
+
+test('a retained Native setup that moves no tokens does not make an installed wallet funded', async () => {
+  const setup = signedSetup('0'), {chain} = chainOf(setup), {ask, state} = service();
+  state.wallet = keypairSetup.read(setup.payload, network).wallet;
+  const saved = JSON.stringify({hash: setup.hash, signedPayload: setup.payload, owner: owner.address, agent, server, amount});
+  const journal = journalOf({[`${key}:wallet-setup`]: saved});
+  await assert.rejects(run(chain, ask, journal), error => error instanceof OwnerFlowError && /original wallet setup/.test(error.message));
+  assert.equal(journal.get(`${key}:funded`), null);
+  assert.equal(journal.get(`${key}:wallet-setup`), saved);
+});
+
+// A Native wallet that this workflow did not set up is funded by the refill step the server prepares.
+const identity = {policyId, agent, amount, asset: JSON.stringify({issuer: asset.issuer, symbol: asset.symbol})};
+
+let nextHash = 0;
+function ownerStep(kind) {
+  return {action: 'fund', payload: JSON.stringify({kind}), hash: (++nextHash).toString(16).padStart(64, '0'), expiresAt: validUntil()};
+}
+const refill = () => ownerStep('refill');
+const approval = () => ownerStep('approval');
+
+/**
+ * A service for an installed, approved Native wallet that no setup of this journal funded. It prepares `prepared` as the
+ * refill and confirms every submitted step; the network holds each confirmed step as successful.
+ */
+function refillService(prepared, journal) {
+  const calls = [], confirmed = [], saved = [];
+  const ask = async (path, body) => {
+    calls.push([path, body]);
+    if (path === 'native/deploy/prepare') return {policyId, installed: true, approved: true, walletKind: 'native', wallet, installation: {wallet, server}};
+    if (path === 'native/owner/prepare') {
+      assert.deepEqual(body, {policyId, action: 'fund', amount});
+      return {policyId, step: prepared};
+    }
+    if (path === 'native/owner/submit') {
+      const entry = JSON.parse(journal.get(key));
+      saved.push(entry);
+      confirmed.push(entry.step.hash);
+      return {policyId, action: 'fund', status: 'confirmed', transactionHash: entry.step.hash, ledger: 11};
+    }
+    throw new Error(`The service prepares no ${path} here.`);
+  };
+  const chain = {
+    transaction: async (net, hash) => confirmed.includes(hash) ? {hash, ledger: 11, successful: true} : 'missing',
+    expiredRecord: async () => null,
+    keypairSetup: keypairSetup,
+  };
+  return {ask, calls, saved, chain};
+}
+const savedStep = (step, more = {}) => JSON.stringify({step, signedPayload: 'signed-earlier', ...identity, version: 2, ...more});
+
+test('a Native refill that moves the amount is saved with its installation and funds the wallet', async () => {
+  const journal = journalOf(), step = refill(), {ask, saved, chain} = refillService(step, journal);
+  const result = await run(chain, ask, journal);
+  assert.deepEqual(result.receipts.map(r => [r.action, r.transactionHash]), [['fund', step.hash]]);
+  // The journal saved the installation beside the step, so the rail read the confirmed step as a refill of this wallet.
+  assert.deepEqual(saved[0].installation, {wallet, agent, server});
+  assert.ok(journal.get(`${key}:funded`));
+  assert.equal(journal.get(key), null);
+});
+
+test('a Native refill that the server prepares as an approval alone is refused before the owner signs', async () => {
+  const journal = journalOf(), {ask, calls, chain} = refillService(approval(), journal);
+  let signed = 0;
+  await assert.rejects(installAndFund(chain, {network: network, ask, sign: async () => (signed++, 'owner-signature'), journal, key, policyId,
+    owner: owner.address, agent, amount, walletKind: 'native', reviewed: {source: 's', params: {}, asset: asset}, historyPauseMs: 0, onStep() {}}),
+  error => error instanceof OwnerFlowError && error.code === ASSET_MISMATCH);
+  assert.equal(signed, 0);
+  assert.equal(calls.some(([path]) => path === 'native/owner/submit'), false);
+  assert.equal(journal.get(`${key}:funded`), null);
+});
+
+test('a saved Native funding step that was an approval alone does not make the wallet funded, and a refill follows', async () => {
+  const earlier = approval(), next = refill();
+  const journal = journalOf({[key]: savedStep(earlier, {installation: {wallet, agent, server}})});
+  const {ask, calls, chain} = refillService(next, journal);
+  const result = await run(chain, ask, journal);
+  // The approval confirmed, moved no tokens and recorded nothing; the refill that the server prepared next funded it.
+  assert.deepEqual(result.receipts.map(r => r.transactionHash), [earlier.hash, next.hash]);
+  assert.equal(calls.filter(([path]) => path === 'native/owner/prepare').length, 1);
+  assert.ok(journal.get(`${key}:funded`));
+});
+
+test('a saved Native refill that moved the amount funds the wallet, and no funding is prepared again', async () => {
+  const earlier = refill();
+  const journal = journalOf({[key]: savedStep(earlier, {installation: {wallet, agent, server}})});
+  const {ask, calls, chain} = refillService(refill(), journal);
+  const result = await run(chain, ask, journal);
+  assert.deepEqual(result.receipts.map(r => r.transactionHash), [earlier.hash]);
+  assert.equal(calls.some(([path]) => path === 'native/owner/prepare'), false);
+  assert.ok(journal.get(`${key}:funded`));
+});

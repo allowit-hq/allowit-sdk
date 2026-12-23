@@ -65,6 +65,23 @@ for (const rail of sdk.rails()) {
     if (rail.ownerSignComparesIntent) assert.equal(typeof rail.elements['owner-sign'], 'string');
   });
 
+  test(`${rail.id}: browser and server agree on which policy wallets close in one step`, () => {
+    for (const n of rail.networks) {
+      for (const kind of sdk.walletKinds()) {
+        const expected = fixtures.oneStepPolicyWalletClose?.[n.id]?.includes(kind.id) ?? false;
+        assert.equal(sdk.closesPolicyWalletInOneStep(n.id, kind.id), expected);
+        for (const alias of n.aliases) assert.equal(sdk.closesPolicyWalletInOneStep(alias, kind.id), expected);
+      }
+    }
+    assert.equal(sdk.closesPolicyWalletInOneStep('unknown:none', 'simple'), false);
+    const [network] = rail.networks;
+    const kind = sdk.walletKind('simple');
+    const catalogue = {network: network.id, kinds: [], closesPolicyWalletInOneStep: {[kind.id]: true}};
+    assert.equal(sdk.closesPolicyWalletInOneStep(network.id, kind.id, catalogue), true);
+    assert.equal(sdk.closesPolicyWalletInOneStep(network.id, 'custom', catalogue), false);
+    assert.equal(sdk.closesPolicyWalletInOneStep(network.id, kind.id, {...catalogue, network: 'foreign:net'}), false);
+  });
+
   test(`${rail.id}: identity and networks`, () => {
     assert.match(rail.id, /^[a-z][a-z0-9]*$/);
     assert.ok(rail.networks.length > 0);
@@ -278,6 +295,9 @@ for (const rail of sdk.rails()) {
     // nothing. The SDK tests the workflows with fake hooks; each rail tests its hooks in its repository.
     assert.equal(typeof rail.ownerChain.transaction, 'function');
     assert.equal(typeof rail.ownerChain.expiredRecord, 'function');
+    // The workflow hands the owner's intent to the signer of an approval only when the rail's `approval.holds` takes the
+    // installation as a fourth argument: every hook takes Core's three arguments or those four.
+    if (rail.ownerChain.approval) assert.ok([3, 4].includes(rail.ownerChain.approval.holds.length));
     const offline = new Error('offline'), journal = new Map(), signed = [];
     const input = {
       ask: async () => { throw offline; }, sign: async (step) => (signed.push(step), 'signed'),

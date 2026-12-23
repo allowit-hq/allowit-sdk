@@ -178,6 +178,33 @@ fn backend(plan: Plan) -> (String, Seen) {
 }
 
 #[test]
+fn an_untyped_refusal_keeps_its_text() {
+    // The server's untyped refusal is `{"error": message}` with no code.
+    let error = refusal(
+        409,
+        br#"{"error":"This policy has no Custom build for its current source."}"#,
+    );
+    assert_eq!(
+        error.message,
+        "Allowit returned HTTP 409: This policy has no Custom build for its current source."
+    );
+    assert_eq!((error.status, error.api_code), (Some(409), None));
+    // A body without a usable text stays a plain refusal.
+    let bodies: [&[u8]; 4] = [
+        b"bad gateway",
+        br#"{"error":""}"#,
+        br#"{"error":"a\nb"}"#,
+        b"{}",
+    ];
+    for body in bodies {
+        assert_eq!(
+            refusal(409, body).message,
+            "Allowit returned HTTP 409: Owner request was refused"
+        );
+    }
+}
+
+#[test]
 fn dates_are_rfc3339() {
     assert_eq!(date(0), "1970-01-01T00:00:00Z");
     assert_eq!(date(1_800_000_000), "2027-01-15T08:00:00Z");

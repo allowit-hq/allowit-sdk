@@ -275,9 +275,23 @@ impl Runtime {
     pub fn current_height(&self) -> Result<u64> {
         self.provider.current_height()
     }
+    /// Verify that the connected endpoint serves this runtime's network.
+    pub fn verify_endpoint(&self) -> Result<()> {
+        self.provider.verify_endpoint()
+    }
     pub fn observe_hash(&self, hash: &[u8; 32]) -> Result<Option<Receipt>> {
         self.provider
             .observe_hash(hash)
+            .map(|p| p.map(|p| Receipt(p.0)))
+    }
+    /// The receipt of the transaction that the signed envelope `p` carries, as the rail finds
+    /// it, or `None` before the network holds it. A rail that names a transaction by more than
+    /// its hash looks it up from the envelope itself; any other rail answers
+    /// as [`Self::observe_hash`] does for the envelope's transaction hash. The receipt can be of
+    /// another transaction under the same name: [`Self::settle_receipt`] refuses that one.
+    pub fn observe_transaction(&self, p: &Signed) -> Result<Option<Receipt>> {
+        self.provider
+            .observe_transaction(&native::Signed(p.0.clone()))
             .map(|p| p.map(|p| Receipt(p.0)))
     }
 
@@ -323,6 +337,16 @@ impl Runtime {
         self.provider
             .read_request(&i.0, bytes)
             .map(|p| RequestPacket(p.0))
+    }
+    /// Read live wallet state bound to the exact preparation.
+    pub fn admission_snapshot(
+        &self,
+        i: &Installation,
+        p: &Prepared,
+        a: Option<&Accounting>,
+    ) -> Result<Snapshot> {
+        self.provider
+            .admission_snapshot(&i.0, &native::Prepared(p.0.clone()), a)
     }
     pub fn snapshot(&self, i: &Installation, a: Option<&Accounting>) -> Result<Snapshot> {
         self.provider.snapshot(&i.0, a)
@@ -459,6 +483,11 @@ impl Runtime {
         }
         Ok(status)
     }
+    /// Read the network status of these exact signed bytes.
+    pub fn status(&self, signed: &Signed) -> Result<Status> {
+        self.provider.status(&native::Signed(signed.0.clone()))
+    }
+
     /// Observe only the retained original packet. Cached status grants no settlement authority.
     pub fn recover(&self, store: &mut dyn OperationStore, id: [u8; 32]) -> Result<Status> {
         let (original, _) = store
@@ -469,7 +498,7 @@ impl Runtime {
                 "Retained operation identity differs",
             ));
         }
-        let status = self.provider.status(&native::Signed(original.0.clone()))?;
+        let status = self.status(&original)?;
         store.record(id, &original, status.clone())?;
         Ok(status)
     }
@@ -500,6 +529,25 @@ impl Runtime {
                     .collect()
             })
     }
+    /// Ask for proof sufficient to release a reservation. The observation, if supplied,
+    /// must belong to the exact retained signed packet.
+    pub fn reservation_lapsed(
+        &self,
+        p: &Prepared,
+        signed: Option<&Signed>,
+        observed: Option<Status>,
+    ) -> Result<bool> {
+        let signed = signed.map(|p| native::Signed(p.0.clone()));
+        self.provider
+            .reservation_lapsed(&native::Prepared(p.0.clone()), signed.as_ref(), observed)
+    }
+
+    /// Recheck a retained preparation against the host's current fee ceiling.
+    pub fn check_retained_fee(&self, p: &Prepared, max_fee_units: u128) -> Result<()> {
+        self.provider
+            .check_retained_fee(&native::Prepared(p.0.clone()), max_fee_units)
+    }
+
     /// Whether the prepared operation lapsed: it did not execute, and no envelope that carries
     /// its authorization can execute it any more. `false` means not proven.
     pub fn lapsed(&self, p: &Prepared) -> Result<bool> {
@@ -1058,6 +1106,11 @@ mod code_transactions {
         owner_lapse_since: Vec<u64>,
         owner_closed_wallets: Vec<(String, u64)>,
         owner_closes: Vec<(String, u64, u64)>,
+        /// The rail finds a transaction from its signed envelope, not from its hash alone.
+        transaction_lookup: bool,
+        /// The envelope of each transaction lookup and the hash of each hash lookup.
+        transactions_looked_up: Vec<String>,
+        hashes_looked_up: Vec<[u8; 32]>,
     }
     struct Packets;
     static PACKETS: Packets = Packets;
@@ -1174,7 +1227,29 @@ mod code_transactions {
             unimplemented!()
         }
         fn observe_hash(&self, hash: &[u8; 32]) -> Result<Option<native::Receipt>> {
-            unimplemented!()
+            self.0.lock().unwrap().hashes_looked_up.push(*hash);
+            Ok(Some(native::Receipt(native::Packet::new(
+                NETWORK,
+                &serde_json::json!({"status": "confirmed", "found": "hash"}),
+                &PACKETS,
+            )?)))
+        }
+        /// The rail's own lookup when it has one; otherwise the lookup of the envelope's
+        /// transaction hash, as Core's default does.
+        fn observe_transaction(&self, p: &native::Signed) -> Result<Option<native::Receipt>> {
+            let mut chain = self.0.lock().unwrap();
+            if !chain.transaction_lookup {
+                drop(chain);
+                return self.observe_hash(&p.info()?.transaction_hash);
+            }
+            chain
+                .transactions_looked_up
+                .push(p.0.document().get().to_owned());
+            Ok(Some(native::Receipt(native::Packet::new(
+                NETWORK,
+                &serde_json::json!({"status": "confirmed", "found": "transaction"}),
+                &PACKETS,
+            )?)))
         }
         fn import(
             &self,
@@ -2456,5 +2531,39 @@ mod code_transactions {
             chain.lock().unwrap().expensed,
             [("wallet".to_owned(), "seller".to_owned(), 1, ceiling)]
         );
+    }
+    /// `observe_transaction` asks the rail with the caller's signed envelope and returns the
+    /// rail's own receipt; a rail without its own lookup answers from the envelope's hash.
+    #[test]
+    fn a_transaction_is_observed_by_the_rail_from_its_signed_envelope() {
+        let signed = Signed(
+            native::Packet::new(NETWORK, &serde_json::json!({"hash": 6}), &PACKETS).unwrap(),
+        );
+        let chain = Arc::new(Mutex::new(Chain {
+            transaction_lookup: true,
+            ..Chain::default()
+        }));
+        let runtime = Runtime {
+            provider: Box::new(Rail(chain.clone())),
+        };
+        let receipt = runtime.observe_transaction(&signed).unwrap().unwrap();
+        let found = |receipt: &Receipt| {
+            serde_json::from_slice::<serde_json::Value>(receipt.bytes()).unwrap()["found"].clone()
+        };
+        assert_eq!(found(&receipt), "transaction");
+        {
+            let seen = chain.lock().unwrap();
+            assert_eq!(seen.transactions_looked_up, [r#"{"hash":6}"#.to_owned()]);
+            assert!(seen.hashes_looked_up.is_empty());
+        }
+        let chain = Arc::new(Mutex::new(Chain::default()));
+        let runtime = Runtime {
+            provider: Box::new(Rail(chain.clone())),
+        };
+        let receipt = runtime.observe_transaction(&signed).unwrap().unwrap();
+        assert_eq!(found(&receipt), "hash");
+        let seen = chain.lock().unwrap();
+        assert!(seen.transactions_looked_up.is_empty());
+        assert_eq!(seen.hashes_looked_up, [[6; 32]]);
     }
 }
