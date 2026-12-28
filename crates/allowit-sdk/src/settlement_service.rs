@@ -41,6 +41,13 @@ pub fn supported(network: &str) -> Result<Supported> {
     hook.supported(network)
 }
 
+/// Whether each settlement on `network` takes the next sequence number of the service's account,
+/// as the rail of the network states it. The host then settles for one account one at a time.
+pub fn sequenced(network: &str) -> Result<bool> {
+    let (_, hook) = hook(network)?;
+    Ok(hook.sequenced())
+}
+
 /// Check the authorization of `request` against the ledger at `endpoint`. Nothing is
 /// submitted. `signer` is the identity of the service's key.
 pub fn verify(

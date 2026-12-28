@@ -257,7 +257,8 @@ own key as the source of the transaction and its fee, and reads the settlement f
 `Limits::max_fee` bounds the network fee of one settlement. `observe` reads the ledger again for a settlement
 whose outcome the host does not hold. It signs nothing and takes no key. The host records, before the signature
 leaves its key in `settle`, what `verify` answered, the identity of what the key signed and the signature, and
-passes them to `observe`. The rail of each network implements the hook.
+passes them to `observe`. `sequenced` says whether each settlement takes the next sequence number of the service's
+account: the host then settles for one account one at a time. The rail of each network implements the hook.
 
 `plugins::catalog_sources()` enumerates the public sources contributed by registered rails without I/O.
 A host can capture each reader's entries and skipped upstream count, or its error, in a local snapshot
