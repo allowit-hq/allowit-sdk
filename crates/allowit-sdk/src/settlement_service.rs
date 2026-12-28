@@ -35,10 +35,11 @@ pub fn networks() -> Vec<&'static str> {
         .collect()
 }
 
-/// The kinds of payment that the rail of `network` settles.
-pub fn supported(network: &str) -> Result<Supported> {
+/// The kinds of payment that the rail of `network` settles. `signer` is the identity of the
+/// service's key, which a kind may name as the fee payer.
+pub fn supported(network: &str, signer: &str) -> Result<Supported> {
     let (network, hook) = hook(network)?;
-    hook.supported(network)
+    hook.supported(network, signer)
 }
 
 /// Whether each settlement on `network` takes the next sequence number of the service's account,
