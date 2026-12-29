@@ -131,6 +131,59 @@ function signatureBytes(signature) {
   return bytes;
 }
 
+const stepExpired = () => new OwnerFlowError('The prepared owner step already expired. Resume to prepare a new one.', null, true);
+/**
+ * Hands one transaction step to the signer and returns `{signedPayload, offer}`: what the signer returned and the offer
+ * whose step was signed. An offer is an object with a `step`. `first` is the prepared one.
+ *
+ * A step lives for a short time. The signer gets `data.renew(hash)`, which resolves with a fresh step for the same
+ * request: `again` prepares it with every check of the first one. `hash` names the step that the signer shows now. The
+ * signer renews a step only while no wallet was asked to sign one: this workflow cannot see that moment. Once the
+ * signer answered, nothing is renewed.
+ *
+ * The answer is `{signedPayload, hash}`, where `hash` names the signed step, or the signed text alone from a signer that
+ * renewed nothing. Text alone after a renewal does not say which step was signed, so it is refused, as is the hash of a
+ * step that was not offered: the journal would keep the bytes of one transaction under the hash of another.
+ */
+async function signOffer(sign, first, intent, data, again, onStep, prompt = `Sign ${first.step.action.replace(/_/g, ' ')} in your wallet…`) {
+  const offers = new Map([[first.step.hash, first]]);
+  let latest = first, renewing = null, answered = false;
+  const unshown = () => new OwnerFlowError('The step to renew is not the step that is shown.', null, false);
+  const renewal = async () => {
+    try {
+      const next = await again();
+      if (answered) throw unshown();
+      if (next.step.action !== first.step.action) throw new OwnerFlowError('The service prepared another step. Resume to review it.', null, true);
+      if (next.step.expiresAt <= Math.floor(Date.now() / 1000)) throw stepExpired();
+      offers.set(next.step.hash, next);
+      latest = next;
+      return next.step;
+    } finally {
+      renewing = null;
+      if (!answered) onStep(prompt);
+    }
+  };
+  const renew = async hash => {
+    if (answered || hash !== latest.step.hash) throw unshown();
+    // A second request for the same step gets the renewal that already runs.
+    return renewing ??= renewal();
+  };
+  onStep(prompt);
+  let answer;
+  try {
+    answer = await sign(first.step, intent, {...data, renew});
+  } finally {
+    answered = true;
+  }
+  if (!object(answer)) {
+    if (offers.size > 1) throw new OwnerFlowError('The signer did not say which step your wallet signed. Its bytes stay unsent; prepare the step again.', null, false);
+    return {signedPayload: answer, offer: latest};
+  }
+  const offer = offers.get(answer.hash);
+  if (!offer) throw new OwnerFlowError('The wallet signed another step than the prepared one. Its bytes stay unsent; prepare the step again.', null, false);
+  return {signedPayload: answer.signedPayload, offer};
+}
+
 /** Workflows that run in this page, by journal key. */
 const running = new Set();
 const busy = () => new OwnerFlowError('This wallet setup is already running in this or another tab.', null, true);
@@ -302,11 +355,17 @@ async function setUpKeypairWallet(setup, chain, {network, owner, agent, server, 
   onStep('Preparing the wallet…');
   // A rail's typed refusal of the setup, such as an owner account without funds, keeps its code and its own text.
   const failed = cause => new OwnerFlowError(cause instanceof Error && cause.message ? cause.message : 'The wallet account could not be set up.', typedCode(cause), false, cause);
-  const prepared = await setup.prepare({network, owner, agent, server, amount, asset}).catch(cause => {throw failed(cause);});
-  const step = stepOf(prepared?.step);
-  if (!object(prepared) || !step || typeof prepared.wallet !== 'string' || typeof prepared.complete !== 'function') throw failed();
-  onStep('Sign the wallet setup in your wallet…');
-  const ownerSigned = await sign(step, intent);
+  /** One prepared setup. Its `complete` takes only the signature of its own step. */
+  const prepare = async () => {
+    const prepared = await setup.prepare({network, owner, agent, server, amount, asset}).catch(cause => {throw failed(cause);});
+    const step = stepOf(prepared?.step);
+    if (!object(prepared) || !step || typeof prepared.wallet !== 'string' || typeof prepared.complete !== 'function') throw failed();
+    return {step, prepared};
+  };
+  const {signedPayload: ownerSigned, offer: {step, prepared}} = await signOffer(sign, await prepare(), intent, undefined, () => {
+    onStep('Preparing the wallet…');
+    return prepare();
+  }, onStep, 'Sign the wallet setup in your wallet…');
   let signedPayload;
   try {
     signedPayload = prepared.complete(ownerSigned);
@@ -483,11 +542,12 @@ function stepper(chain, {network, historyPauseMs, ask, sign, journal, key, polic
    * signer hands to the rail's element with the step, when the workflow has it: `installed`, the wallet's stored
    * settings before a change of its values. `installation` is the installation of a keypair wallet whose funding step
    * this is: the journal saves it beside the step, so the rail can read the step again once the network confirms it.
+   * `again` prepares the same step once more with the same checks, for a signer that renews it (`signOffer`). The
+   * journal, the submission and the receipt check take the step that was signed.
    */
-  const signAndSubmit = async (step, intent, data, installation) => {
-    if (step.expiresAt <= Math.floor(Date.now() / 1000)) throw new OwnerFlowError('The prepared owner step already expired. Resume to prepare a new one.', null, true);
-    onStep(`Sign ${step.action.replace(/_/g, ' ')} in your wallet…`);
-    const signedPayload = await (data === undefined ? sign(step, intent) : sign(step, intent, data));
+  const signAndSubmit = async (prepared, intent, {again, data, installation}) => {
+    if (prepared.expiresAt <= Math.floor(Date.now() / 1000)) throw stepExpired();
+    const {signedPayload, offer: {step}} = await signOffer(sign, {step: prepared}, intent, data, async () => ({step: await again()}), onStep);
     if (typeof signedPayload !== 'string' || !signedPayload) throw new OwnerFlowError('Your wallet did not return the signed step.', null, false);
     journal.set(key, JSON.stringify({step, signedPayload, ...identity, version: STEP_VERSION, ...(installation === undefined ? {} : {installation})}));
     onStep('Waiting for the network to confirm…');
@@ -665,15 +725,36 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     return built;
   };
 
+  /** The service's deployment reply, checked to be of this policy and of the reviewed wallet kind. */
+  const prepareDeployment = async () => {
+    onStep('Preparing the wallet…');
+    const reply = await ask('native/deploy/prepare', {policyId, agent, amount});
+    if (!object(reply) || reply.policyId !== policyId) throw new OwnerFlowError('The deployment reply names a different policy.', null, false);
+    if (reply.walletKind !== walletKind)
+      throw new OwnerFlowError('The service prepared another wallet kind than the one that you reviewed.', null, false);
+    return reply;
+  };
+  /** The owner step of a deployment reply that names no installed wallet. */
+  const deploymentStep = async reply => {
+    const step = stepOf(reply.step);
+    if (!step) throw new OwnerFlowError('The service did not prepare an owner step for this policy.', null, false);
+    // The owner signs a Custom wallet's creation only for the code of the owner's own build.
+    if (walletKind === 'custom' && step.action === 'create_wallet') {
+      const codeHash = await ownerBuild();
+      if (!object(reply.deployment) || reply.deployment.wasmHash !== codeHash)
+        throw new OwnerFlowError('The wallet creation names other code than your build.', CUSTOM_CODE_HASH_MISMATCH, false);
+    }
+    return step;
+  };
+
   // A deployment takes at most the wallet creation, which funds it, and a lifetime renewal. The server uploads the code
   // itself. The creation of a Custom wallet can be several owner transactions: the service prepares the one that is
   // due, and the wallet is installed after the last one.
   const rounds = walletKind === 'custom' ? CUSTOM_DEPLOY_ROUNDS : DEPLOY_ROUNDS;
   for (let i = 0; i < rounds && !wallet; i++) {
-    onStep('Preparing the wallet…');
     let reply;
     try {
-      reply = await ask('native/deploy/prepare', {policyId, agent, amount});
+      reply = await prepareDeployment();
     } catch (error) {
       const {code, details} = object(error) ? error : {};
       // A keypair policy needs the wallet account of its agent. This workflow sets the account up from the owner's own
@@ -697,9 +778,6 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
       }
       throw error;
     }
-    if (!object(reply) || reply.policyId !== policyId) throw new OwnerFlowError('The deployment reply names a different policy.', null, false);
-    if (reply.walletKind !== walletKind)
-      throw new OwnerFlowError('The service prepared another wallet kind than the one that you reviewed.', null, false);
     wallet = installedWallet(reply);
     if (wallet && walletKind === 'native') {
       keypairWallet = true;
@@ -738,19 +816,17 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     // A Native wallet is set up by the keypair setup alone: a reply of it that names no wallet account signs no step.
     if (walletKind === 'native')
       throw new OwnerFlowError('The service prepared a step for a Native wallet that names no wallet account.', null, false);
-    const step = stepOf(reply.step);
-    if (!step) throw new OwnerFlowError('The service did not prepare an owner step for this policy.', null, false);
-    // The owner signs a Custom wallet's creation only for the code of the owner's own build.
-    if (walletKind === 'custom' && step.action === 'create_wallet') {
-      const codeHash = await ownerBuild();
-      if (!object(reply.deployment) || reply.deployment.wasmHash !== codeHash)
-        throw new OwnerFlowError('The wallet creation names other code than your build.', CUSTOM_CODE_HASH_MISMATCH, false);
-    }
+    const step = await deploymentStep(reply);
     // A deployment asks the owner for one thing: the creation of the reviewed wallet, which funds it. The workflow
     // states that request with each step that the service prepares here, whatever the step's label says. The rail
     // compares the step with it and refuses a step that is another one.
     const code = walletKind === 'custom' ? {codeHash: await ownerBuild()} : {};
-    await signAndSubmit(step, intent('create_wallet', {amount, ...code}));
+    await signAndSubmit(step, intent('create_wallet', {amount, ...code}), {again: async () => {
+      const next = await prepareDeployment();
+      // An earlier transaction installed the wallet meanwhile: there is nothing left to sign for it.
+      if (installedWallet(next)) throw new OwnerFlowError('The service names the wallet as installed. Resume to go on with it.', null, true);
+      return deploymentStep(next);
+    }});
   }
   if (!wallet) throw new OwnerFlowError('The wallet installation could not be confirmed.', null, true);
   // A confirmed funding is never prepared or signed again, including after a reload or a failed export.
@@ -758,7 +834,7 @@ async function run(chain, {network, ask, sign, journal, key, policyId, owner, ag
     // A step prepared before the approval is signed while it lasts; past its time bound the service prepares a new one.
     const step = pendingFunding && pendingFunding.expiresAt > Math.floor(Date.now() / 1000) ? pendingFunding : await prepareFunding();
     // A keypair wallet's funding step is saved with its installation: the rail reads it again once it is confirmed.
-    await signAndSubmit(step, intent('fund', {wallet, amount}), undefined, keypairWallet ? keypairInstallation : undefined);
+    await signAndSubmit(step, intent('fund', {wallet, amount}), {again: prepareFunding, installation: keypairWallet ? keypairInstallation : undefined});
   }
   return {wallet, receipts};
 }
@@ -904,16 +980,26 @@ async function runUpdate(chain, {network, ask, sign, journal, key, policyId, own
   // A step that stages a part of the new values is a step of the same change: the signer gets it with the same
   // intent. A rail whose element compares the intent (`ownerSignComparesIntent`) compares it; another rail's element
   // checks the step against what its host states. It is not the update, so the service prepares the change again.
-  for (let staged = 0; ; staged++) {
-    const step = stepOf(prepared?.step);
+  const changeStep = reply => {
+    const step = stepOf(reply?.step);
     // Only a Custom wallet's values are staged: a step that stages is refused for another kind before the rail reads it.
-    if (!object(prepared) || prepared.policyId !== policyId || !step
+    if (!object(reply) || reply.policyId !== policyId || !step
       || (step.action !== UPDATE_PARAMS && !(step.action === STAGE_PARAMS && walletKind === 'custom')))
       throw new OwnerFlowError('The reply differs from this change.', null, false);
+    return step;
+  };
+  for (let staged = 0; ; staged++) {
+    const step = changeStep(prepared), {revision} = prepared;
     if (step.action === STAGE_PARAMS && staged >= STAGE_STEPS)
       throw new OwnerFlowError('The service prepared more steps before this change than a change takes. Resume to go on with it.', null, true);
     // The signer hands the wallet's stored settings to the rail's element with each step: the values before the change.
-    await signAndSubmit(step, change, stored === undefined ? undefined : {installed: stored});
+    await signAndSubmit(step, change, {data: stored === undefined ? undefined : {installed: stored}, again: async () => {
+      const reply = await prepare(), next = changeStep(reply);
+      // The signer keeps the values before the change of the first reply, so a renewed step is over the same revision.
+      if (reply.revision !== revision)
+        throw new OwnerFlowError('The wallet is at another configuration revision than the change that you reviewed. Review the current values, then change them again.', REVISION_CHANGED, false);
+      return next;
+    }});
     if (step.action === UPDATE_PARAMS) return {receipts, done: true};
     prepared = await prepare();
   }

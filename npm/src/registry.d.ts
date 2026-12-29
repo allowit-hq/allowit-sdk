@@ -160,6 +160,18 @@ export interface StoredSettings {
 export interface OwnerSignData {
   /** The wallet's stored settings before a change of its values: the host passes them as `data.installed`. */
   readonly installed?: StoredSettings;
+  /**
+   * Prepares a fresh step in the place of the shown one, whose hash is `hash`, for the same request and with the same
+   * checks. Every transaction step has it, and an approval message has none. Call it only while no wallet was asked to
+   * sign a step of this request: two signed steps could both apply. The element asks for it with `allowit-renew`. A
+   * signer that renewed a step resolves with `SignedOwnerStep`. A signer that ignores it works as before.
+   */
+  readonly renew?: (hash: string) => Promise<OwnerStep>;
+}
+/** The signed payload of a step and the hash of the step that was signed, as `allowit-signed` reports them. */
+export interface SignedOwnerStep {
+  readonly signedPayload: string;
+  readonly hash: string;
 }
 /**
  * Shows one step in the `owner-sign` element and resolves with the exact signed payload. `intent` is what the owner
@@ -167,9 +179,11 @@ export interface OwnerSignData {
  * or the change of its values only on a rail whose `approval.holds` takes the installation; on a rail with Core's
  * three-argument hook it comes without one. The host passes it to the element as `data.intent`, and a rail that
  * compares a step with it refuses one that differs before the wallet opens. `data` holds what else the host passes to the
- * element (`data.installed`); a rail that reads none of it ignores it.
+ * element (`data.installed`); a rail that reads none of it ignores it. `data.renew` is for the host itself: it is a
+ * function, not data of the element. The signed text alone names the one step that was handed over; after a renewal the
+ * answer names the signed step by its hash, and text alone is refused.
  */
-export type OwnerSign = (step: OwnerStep, intent?: OwnerIntent, data?: OwnerSignData) => Promise<string>;
+export type OwnerSign = (step: OwnerStep, intent?: OwnerIntent, data?: OwnerSignData) => Promise<string | SignedOwnerStep>;
 export interface InstallAndFundInput {
   ask: OwnerAsk;
   sign: OwnerSign;
@@ -359,6 +373,12 @@ export interface RailEvents {
     | {signedPayload: string; hash: string}
     | {signature: string; answer: 'allow' | 'deny'; snapshot: string}
   >;
+  /**
+   * `owner-sign` asks for a fresh step in the place of the one with this hash, which can expire before the wallet signs
+   * it. No wallet was asked yet. The host answers in the handler with the promise of the step; without an answer the
+   * element keeps its step.
+   */
+  'allowit-renew': CustomEvent<{hash: string; respond: (step: Promise<OwnerStep>) => void}>;
   'allowit-verified': CustomEvent<{ok: boolean; detail: string}>;
   'allowit-cancel': CustomEvent<void>;
   'allowit-error': CustomEvent<{code: string; message: string}>;
