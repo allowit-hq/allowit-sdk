@@ -1,5 +1,5 @@
 // A host's view of the SDK types. The owner workflows' rail hooks, the catalog and the param values are Core's contract.
-import type {OwnerChain, OwnerIntent, OwnerStep, TransactionRecord, RailPlugin, InstallAndFundInput, UpdateParamsInput, ElementData} from '../src/registry.js';
+import type {OwnerChain, OwnerIntent, OwnerStep, TransactionRecord, RailPlugin, InstallAndFundInput, UpdateParamsInput, ElementData, RailEvents} from '../src/registry.js';
 import type {CatalogEntry, SearchResult, Ranking, ParamValue, AccessKind} from '../src/registry.js';
 import type {Quantity, Settlement, LimitReport, PaidService, PaymentChallenge, PaymentProof, WalletKindInfo} from '../src/registry.js';
 import type {WalletKindId, AssetDisplay, PaymentLimit, WalletLimits, OperationReports} from '../src/registry.js';
@@ -25,6 +25,15 @@ const signData: ElementData['owner-sign'] = {network: 'n', step, summary: [], in
 // With a change of values the signer also gets the wallet's stored settings, which the element takes as `installed`.
 const settled: UpdateParamsInput['sign'] = async (_step, _intent, data) => String(data?.installed?.revision ?? 'none');
 const settingsData: ElementData['owner-sign'] = {...signData, installed: {wallet: 'w', revision: 4, params: {payment_limit: {Int: '1'}}}};
+// A host that renews a step answers with the hash of the signed one; a host that renews nothing answers with the text.
+const renewed: InstallAndFundInput['sign'] = async (first, _intent, data) => {
+  const fresh: OwnerStep = data?.renew ? await data.renew(first.hash) : first;
+  return {signedPayload: 'signed', hash: fresh.hash};
+};
+const renewal = (event: RailEvents['allowit-renew'], renew: (hash: string) => Promise<OwnerStep>) => event.detail.respond(renew(event.detail.hash));
+// @ts-expect-error A signed step names its hash.
+const unnamed: InstallAndFundInput['sign'] = async () => ({signedPayload: 'signed'});
+void [renewed, renewal, unnamed];
 void [ownerless, signing, sameIntent, signData, settled, settingsData];
 // Core's reviewed policy, with an asset that a host leaves explicitly undefined, is the reviewed input of both workflows.
 const reviewedPolicy: Core.ReviewedPolicy = {source: 's', params: {}, asset: undefined};

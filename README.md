@@ -118,6 +118,16 @@ makes the comparison refuses any other step. Without the owner or the reviewed p
 host's `sign`. The comparison itself is the rail's: a rail whose element makes none signs the step as before. A rail that makes it
 states `ownerSignComparesIntent` in its registry entry, and a host offers the owner steps of a rail only with it.
 
+A prepared transaction step lives for a short time. With each one `sign` gets `data.renew(hash)`, which prepares a
+fresh step in the place of the shown one: the creation of a wallet, each transaction of a Custom creation, the setup
+of a keypair wallet, a funding, and each step of a change of values. The fresh step passes every check of the first
+one and is the same action for the same request; a change of values also stays at the same configuration revision. A
+host passes it on when the rail's element asks with the event `allowit-renew`, and the element asks only while no
+wallet was asked to sign: two signed steps could both apply. The host then resolves with `{signedPayload, hash}`, as
+`allowit-signed` reports them, and the journal, the submission and the receipt check take the step with that hash. A
+hash that was not offered, or signed text alone after a renewal, is refused and nothing is sent. A host that renews
+nothing resolves with the signed text alone, as before. An approval message has no renewal.
+
 A host never prints a unit of its own. An asset without a known unit is an error in Rust and `null` in npm.
 `npm/src/wallet-kinds.js` is generated from Core by the test `npm_wallet_kinds_equal_the_core_description`;
 run it with `ALLOWIT_WRITE_WALLET_KINDS=1` after a Core change.

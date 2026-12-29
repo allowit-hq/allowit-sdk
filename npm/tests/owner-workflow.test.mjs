@@ -1793,3 +1793,201 @@ test('a keypair wallet\'s approval comes with the intent only to a rail whose el
     assert.deepEqual(changed, [['approve_policy', installation ? 'update_params' : undefined]]);
   }
 });
+
+// A prepared step lives for a short time: the signer can ask for a fresh one while no wallet was asked to sign.
+/** A signer that renews each transaction step `times` times and reports the hash of the step that it signed. */
+const renewer = (seen, times = 1) => async (s, intent, data) => {
+  let current = s;
+  for (let i = 0; i < times; i++) current = await data.renew(current.hash);
+  seen.push([s.hash[0], current.hash[0], data.installed]);
+  return {signedPayload: s.action === 'set_up_wallet' ? `signed:${current.payload}` : `signed-${current.action}-${current.hash[0]}`, hash: current.hash};
+};
+const flow = extra => ({journal: journalOf(), key, policyId, agent, amount, onStep() {}, ...extra});
+const submits = calls => calls.filter(([path]) => path === 'native/owner/submit').map(([, body]) => body.payload);
+
+test('a renewed step is the one that the journal, the submission and the receipt take', async () => {
+  // The creation, renewed twice.
+  const seen = [], texts = [], saved = [], journal = journalOf();
+  const creation = service({submit: body => (saved.push(JSON.parse(journal.get(key))), confirmed(body))});
+  const created = await installAndFund(flow({ask: creation.ask, sign: renewer(seen, 2), journal, onStep: text => texts.push(text)}));
+  assert.deepEqual(seen, [['1', '3', undefined]]);
+  assert.deepEqual([saved[0].step.hash, saved[0].step.payload, saved[0].signedPayload], [hash(3), 'unsigned-create_wallet-3', 'signed-create_wallet-3']);
+  assert.deepEqual([submits(creation.calls), created.receipts.map(r => r.transactionHash)], [['signed-create_wallet-3'], [hash(3)]]);
+  // Each renewal asks for the same deployment, and the page says again what the owner does once it is prepared.
+  assert.deepEqual(creation.calls.filter(([path]) => path === 'native/deploy/prepare').slice(0, 3).map(([, body]) => body), Array(3).fill({policyId, agent, amount}));
+  assert.deepEqual(texts.slice(0, 7), ['Preparing the wallet…', 'Sign create wallet in your wallet…', 'Preparing the wallet…', 'Sign create wallet in your wallet…',
+    'Preparing the wallet…', 'Sign create wallet in your wallet…', 'Waiting for the network to confirm…']);
+  // The funding of an installed wallet.
+  const funding = service({submit: confirmed}), funds = [];
+  funding.state.installed = true;
+  const funded = await installAndFund(flow({ask: funding.ask, sign: renewer(funds)}));
+  assert.deepEqual([funds, submits(funding.calls), funded.receipts.map(r => r.transactionHash)], [[['1', '2', undefined]], ['signed-fund-2'], [hash(2)]]);
+  // Each step that stages values, and the update: every one renews alone, with the stored settings of the first.
+  const staged = [], change = updates({submit: confirmed, prepare: (body, state) => {
+    const settled = submits(change.calls).length;
+    return {policyId, revision: 4, step: step(settled < 1 ? 'stage_params' : 'update_params', ++state.prepared)};
+  }});
+  const updated = await updateParams(flow({ask: change.ask, sign: renewer(staged), params, expectedRevision: 4, walletKind: 'custom'}));
+  const settings = {wallet: 'CWALLET', revision: 4, params: {}};
+  assert.deepEqual(staged, [['1', '2', settings], ['3', '4', settings]]);
+  assert.deepEqual(updated.receipts.map(r => [r.action, r.transactionHash]), [['stage_params', hash(2)], ['update_params', hash(4)]]);
+});
+
+test('each transaction of a Custom creation renews alone, and only for the code of the owner build', async () => {
+  const custom = named => {
+    const calls = [], state = {settled: 0, prepared: 0};
+    const ask = async (path, body) => {
+      calls.push([path, body]);
+      if (path === 'native/owner/submit') return (state.settled++, confirmed(body));
+      return state.settled >= 2 ? {policyId, walletKind: 'custom', installed: true, installation: {wallet: 'CWALLET'}}
+        : {policyId, walletKind: 'custom', step: step('create_wallet', ++state.prepared), deployment: {wasmHash: named(state.prepared)}};
+    };
+    return {ask, calls};
+  };
+  const seen = [], builds = [], build = async () => (builds.push(1), hash(9)), two = custom(() => hash(9));
+  const result = await installAndFund(flow({ask: two.ask, sign: renewer(seen), walletKind: 'custom', build}));
+  assert.deepEqual([seen, builds.length], [[['1', '2', undefined], ['3', '4', undefined]], 1]);
+  assert.deepEqual(result.receipts.map(r => r.transactionHash), [hash(2), hash(4)]);
+  // A fresh step of other code is refused: nothing is signed or sent.
+  const signed = [], journal = journalOf(), other = custom(n => hash(n === 1 ? 9 : 8));
+  await assert.rejects(installAndFund(flow({ask: other.ask, sign: renewer(signed), journal, walletKind: 'custom', build})),
+    error => error instanceof OwnerFlowError && error.code === 'custom_code_hash_mismatch');
+  assert.deepEqual([signed, submits(other.calls), journal.map.size], [[], [], 0]);
+});
+
+test('a renewed wallet setup is completed, saved and registered as the one that was signed; its approval has no renewal', async () => {
+  const {world, chain} = keypairRail(), service = keypairService(), seen = [], journal = journalOf();
+  world.send = 'lost';
+  const sign = async (s, intent, data) => {
+    if (s.action !== 'approve_policy') return renewer(seen)(s, intent, data);
+    assert.equal(data, undefined);
+    return ownerSigns([])(s);
+  };
+  const input = flow({ask: service.ask, sign, journal, reviewed: reviewed(), walletKind: 'native'});
+  await assert.rejects(installAndFund(input, chain), error => error instanceof OwnerFlowError && error.retry);
+  const saved = JSON.parse(journal.get(`${key}:wallet-setup`));
+  const signed = [...world.setups][1];
+  assert.deepEqual([world.prepared, seen.length, saved.hash], [2, 1, signed]);
+  // The lost send is settled from the saved bytes of the renewed setup, with no second signature.
+  world.send = 'ok';
+  const result = await installAndFund(input, chain);
+  assert.deepEqual([result.wallet, seen.length, world.created], ['WALLET-2', 1, ['WALLET-2']]);
+  assert.equal(result.receipts[0].transactionHash, signed);
+});
+
+test('a renewed funding of a keypair wallet is checked by the rail and saved with its installation', async () => {
+  for (const renewed of ['unsigned-fund-2', 'approval-alone']) {
+    const {chain} = keypairRail(), seen = [], saved = [], journal = journalOf();
+    let prepared = 0;
+    const ask = async (path, body) => {
+      if (path === 'native/deploy/prepare') return {policyId, installed: true, approved: true, walletKind: 'native', wallet: 'WALLET-9', installation: {wallet: 'WALLET-9', server: SERVER}};
+      if (path === 'native/owner/prepare') return {policyId, step: {...step('fund', ++prepared), ...(prepared === 2 ? {payload: renewed} : {})}};
+      if (path === 'native/owner/submit') return (saved.push(JSON.parse(journal.get(key))), confirmed(body));
+      throw new Error(path);
+    };
+    const running = installAndFund(flow({ask, sign: renewer(seen), journal, reviewed: reviewed(), walletKind: 'native'}), chain);
+    if (renewed === 'approval-alone') {
+      await assert.rejects(running, error => error instanceof OwnerFlowError && error.code === 'asset_mismatch');
+      assert.deepEqual([seen, saved], [[], []]);
+    } else {
+      assert.deepEqual((await running).receipts.map(r => r.transactionHash), [hash(2)]);
+      assert.deepEqual([saved[0].step.hash, saved[0].installation], [hash(2), {wallet: 'WALLET-9', agent, server: SERVER}]);
+    }
+  }
+});
+
+test('a lost reply after a renewal resumes the renewed step with no second signature', async () => {
+  const seen = [], journal = journalOf();
+  let lost = true;
+  const {ask, calls} = service({submit: body => {
+    if (lost) {lost = false; throw refusal('network_unavailable', {retry: 'same_request_id'}, 503);}
+    return confirmed(body);
+  }});
+  const input = flow({ask, sign: renewer(seen), journal});
+  await assert.rejects(installAndFund(input), error => error instanceof OwnerFlowError && error.retry);
+  assert.equal(JSON.parse(journal.get(key)).step.hash, hash(2));
+  const result = await installAndFund(input);
+  assert.deepEqual([seen.length, submits(calls), result.receipts.map(r => r.transactionHash)], [1, ['signed-create_wallet-2', 'signed-create_wallet-2'], [hash(2)]]);
+});
+
+test('a signer that renews nothing resolves with the signed text alone or with its hash; an unnamed or unknown step is refused', async () => {
+  const answers = [
+    [async s => `signed-${s.action}-1`, null],
+    [async s => ({signedPayload: `signed-${s.action}-1`, hash: s.hash}), null],
+    // The hash of a step that was not offered, and no hash.
+    [async s => ({signedPayload: `signed-${s.action}-1`, hash: hash(7)}), /another step than the prepared one/],
+    [async s => ({signedPayload: `signed-${s.action}-1`}), /another step than the prepared one/],
+    [async s => ({signedPayload: '', hash: s.hash}), /did not return the signed step/],
+    // Text alone after a renewal could be the bytes of either step.
+    [async (s, intent, data) => (await data.renew(s.hash), `signed-${s.action}-2`), /did not say which step/],
+  ];
+  for (const [sign, refused] of answers) {
+    const journal = journalOf(), {ask, calls} = service({submit: confirmed});
+    const running = installAndFund(flow({ask, sign, journal}));
+    if (!refused) {
+      assert.deepEqual((await running).receipts.map(r => r.transactionHash), [hash(1)]);
+      continue;
+    }
+    await assert.rejects(running, error => error instanceof OwnerFlowError && refused.test(error.message));
+    assert.deepEqual([submits(calls), journal.map.size], [[], 0]);
+  }
+});
+
+test('a renewal that is another step, expired, already installed or over another revision is refused and signs nothing', async () => {
+  const refusedRun = async (running, calls, journal, seen, matches) => {
+    await assert.rejects(running, error => error instanceof OwnerFlowError && matches(error));
+    assert.deepEqual([seen, submits(calls), journal.map.size], [[], [], 0]);
+  };
+  const first = {policyId, step: step('create_wallet', 1)};
+  for (const [next, matches] of [
+    [{policyId, step: step('fund', 2)}, error => error.retry && /prepared another step/.test(error.message)],
+    [{policyId, step: {...step('create_wallet', 2), expiresAt: 1}}, error => error.retry && /already expired/.test(error.message)],
+    [{policyId, installed: true, installation: {wallet: 'CWALLET'}}, error => error.retry && /as installed/.test(error.message)],
+    [{policyId: 'other', step: step('create_wallet', 2)}, error => /different policy/.test(error.message)],
+    [{policyId, walletKind: 'custom', step: step('create_wallet', 2)}, error => /another wallet kind/.test(error.message)],
+  ]) {
+    const seen = [], calls = [], journal = journalOf(), replies = [first, next];
+    await refusedRun(installAndFund(flow({ask: async (path, body) => (calls.push([path, body]), replies.shift()), sign: renewer(seen), journal})), calls, journal, seen, matches);
+  }
+  for (const [next, matches] of [
+    [{policyId, revision: 5, step: step('update_params', 2)}, error => error.code === 'revision_changed'],
+    [{policyId, revision: 4, step: step('fund', 2)}, error => /differs from this change/.test(error.message)],
+  ]) {
+    const seen = [], journal = journalOf(), replies = [{policyId, revision: 4, step: step('update_params', 1)}, next];
+    const {ask, calls} = updates({submit: confirmed, prepare: () => replies.shift()});
+    await refusedRun(updateParams(flow({ask, sign: renewer(seen), journal, params})), calls, journal, seen, matches);
+  }
+});
+
+test('only the shown step renews, once at a time, and nothing renews after the signer answered', async () => {
+  const stale = error => error instanceof OwnerFlowError && /not the step that is shown/.test(error.message);
+  const {ask, calls, state} = service({submit: confirmed});
+  let kept;
+  await installAndFund(flow({ask, sign: async (s, intent, data) => {
+    kept = data.renew;
+    await assert.rejects(data.renew(hash(8)), stale);
+    // Two requests for one step share one preparation.
+    const [one, two] = await Promise.all([data.renew(s.hash), data.renew(s.hash)]);
+    assert.deepEqual([one.hash, two.hash, state.prepared], [hash(2), hash(2), 2]);
+    await assert.rejects(data.renew(s.hash), stale);
+    return {signedPayload: 'signed-create_wallet-2', hash: one.hash};
+  }}));
+  const before = calls.length;
+  await assert.rejects(kept(hash(2)), stale);
+  assert.equal(calls.length, before);
+  // The owner cancels while a renewal runs: the fresh step reaches no one.
+  let late, answer;
+  const slow = service({submit: confirmed});
+  const waiting = async (path, body) => {
+    if (slow.state.prepared === 1) await new Promise(resolve => {answer = resolve;});
+    return slow.ask(path, body);
+  };
+  await assert.rejects(installAndFund(flow({ask: waiting, sign: async (s, intent, data) => {
+    late = data.renew(s.hash);
+    late.catch(() => {});
+    throw new Error('Signing was cancelled.');
+  }})), /was cancelled/);
+  answer();
+  await assert.rejects(late, stale);
+  assert.deepEqual(submits(slow.calls), []);
+});
